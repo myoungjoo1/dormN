@@ -362,7 +362,7 @@ class _MySettlementPageState extends State<MySettlementPage> {
       _showMessage(_pickupErrorMessage(error.code));
       if (_shouldRefreshPickupState(error.code)) {
         await _refreshPickupStateAfterRequest(
-          previousSettlement: settlement!,
+          previousSettlement: settlement,
           previousPostStatus: postStatus!,
           fallbackNotice: '픽업 상태를 다시 확인해주세요.',
         );
@@ -371,7 +371,7 @@ class _MySettlementPageState extends State<MySettlementPage> {
       if (!mounted) return;
       setState(() => _isPickingUp = false);
       await _refreshPickupStateAfterRequest(
-        previousSettlement: settlement!,
+        previousSettlement: settlement,
         previousPostStatus: postStatus!,
         fallbackNotice: '픽업 요청 결과를 확인하지 못했습니다. 현재 상태를 새로 확인해주세요.',
       );
@@ -486,15 +486,7 @@ class _MySettlementPageState extends State<MySettlementPage> {
     if (value == null) return '-';
     final local = value.toLocal();
     String two(int number) => number.toString().padLeft(2, '0');
-    return local.year.toString() +
-        '-' +
-        two(local.month) +
-        '-' +
-        two(local.day) +
-        ' ' +
-        two(local.hour) +
-        ':' +
-        two(local.minute);
+    return '${local.year}-${two(local.month)}-${two(local.day)} ${two(local.hour)}:${two(local.minute)}';
   }
 
   @override
@@ -595,7 +587,7 @@ class _MySettlementPageState extends State<MySettlementPage> {
                   : Image.network(
                       post.imageUrl!,
                       fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => Container(
+                      errorBuilder: (_, _, _) => Container(
                         color: const Color(0xFFE9EEFF),
                         child: const Icon(
                           Icons.broken_image_outlined,
@@ -624,7 +616,7 @@ class _MySettlementPageState extends State<MySettlementPage> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '모집자 ' + (post.authorRoomNumber ?? '-'),
+                  '모집자 ${post.authorRoomNumber ?? '-'}',
                   style: const TextStyle(
                     color: Color(0xFF697386),
                     fontSize: 12,
@@ -651,7 +643,7 @@ class _MySettlementPageState extends State<MySettlementPage> {
           ),
           const SizedBox(height: 8),
           Text(
-            settlement.amount.toString() + '원',
+            '${settlement.amount}원',
             style: const TextStyle(
               color: Colors.white,
               fontSize: 30,
@@ -660,7 +652,7 @@ class _MySettlementPageState extends State<MySettlementPage> {
           ),
           const SizedBox(height: 5),
           Text(
-            (settlement.quantity ?? 0).toString() + '개 참여 · ' + _statusLabel,
+            '${settlement.quantity ?? 0}개 참여 · $_statusLabel',
             style: const TextStyle(color: Colors.white70, fontSize: 12),
           ),
         ],
@@ -838,10 +830,10 @@ class _MySettlementPageState extends State<MySettlementPage> {
     return _Card(
       child: Column(
         children: [
-          _InfoRow(label: '정산 ID', value: '#' + settlement.id.toString()),
+          _InfoRow(label: '정산 ID', value: '#${settlement.id}'),
           _InfoRow(
             label: '참여 ID',
-            value: '#' + settlement.participationId.toString(),
+            value: '#${settlement.participationId}',
           ),
           _InfoRow(label: '송금 시각', value: _dateText(settlement.sentAt)),
           _InfoRow(label: '입금 확인 시각', value: _dateText(settlement.confirmedAt)),

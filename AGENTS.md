@@ -24,29 +24,38 @@
 
 # 2. 현재 프로젝트 상태
 
-현재는 개발 시작 단계이다.
+현재는 핵심 공동구매 Vertical Slice와 주요 부가 기능을 구현한 상태이다.
 
-완료된 것:
+구현된 것:
 
 ```text
-- GitHub Repository 생성
-- 로컬 프로젝트 폴더 생성
-- git init 완료
+- FastAPI 최소 서버 및 PostgreSQL 연결
+- Supabase Auth Bearer 토큰 확인
+- Kakao OAuth 로그인 연동 코드
+- 사용자 프로필 및 호실 등록 API
+- 공동구매 글 작성 / 목록 / 상세 조회
+- 참여 수량 검증 / 금액 예상 / 실제 참여
+- 동시 참여를 고려한 Transaction 처리
+- 모집 마감 / 미달 정책 / Settlement 생성
+- 송금 상태 및 모집자 입금 확인
+- 거래 상태 전이 및 권한 검사
+- 상품 이미지 업로드 / 정리
+- 상품 URL 메타데이터 미리보기
+- 1:1 채팅 / 공동구매 단체 채팅 / WebSocket
+- 기숙사 위치 인증
+- 픽업 완료 처리
+- Flutter 화면 및 주요 API 연동
 ```
 
-아직 본격적인 코드 구현은 시작하지 않았다.
-
-앞으로 아래 순서대로 개발한다.
+현재 저장소의 주요 다음 작업은 다음과 같다.
 
 ```text
-Supabase 프로젝트 생성 및 연결 설정
-→ ERD 설계
-→ PostgreSQL Schema 작성
-→ FastAPI 서버 생성
-→ FastAPI ↔ PostgreSQL 연결
-→ 공동구매 핵심 API 구현
-→ Flutter 연결
-→ 인증 / 채팅 / 알림 / GPS 등 추가
+호실 등록 온보딩 화면 완성
+→ 로그인 후 호실 / 기숙사 인증 흐름 연결
+→ Supabase Schema와 전체 Migration 적용 절차 정리
+→ 백엔드 / Flutter 테스트 실행 환경 정리
+→ 실제 Supabase 환경에서 전체 거래 흐름 검증
+→ 운영 배포 및 모니터링 준비
 ```
 
 ---
@@ -116,14 +125,11 @@ DB 구조와 SQL은 가능한 한 직접 설계하고 공부하면서 작성한�
 
 ## 추가 기술
 
-추후 필요할 때 추가한다.
+현재 구현되었거나 필요한 범위에서만 사용한다.
 
 ```text
 Supabase Auth
-→ 인증
-
-Kakao Login
-→ 로그인
+→ 인증 및 Kakao OAuth 로그인
 
 Supabase Storage
 → 상품 이미지
@@ -131,12 +137,11 @@ Supabase Storage
 FastAPI WebSocket
 → 채팅
 
-Firebase Cloud Messaging
-→ Push 알림
-
 GPS / Location
 → 기숙사 체류 인증
 ```
+
+FCM을 포함한 Push 알림은 구현하지 않으며 프로젝트 범위에서 제외한다.
 
 ---
 
@@ -172,34 +177,38 @@ GPS / Location
 
 ---
 
-# 5. 초기 핵심 DB
+# 5. 핵심 DB 구조
 
 처음부터 모든 테이블을 만들지 않는다.
 
 우선 핵심 거래에 필요한 테이블만 설계한다.
 
 ```text
-profiles
+users
 posts
 participations
 settlements
 ```
 
-추후 추가할 예정:
+현재 추가된 관련 테이블:
 
 ```text
-dorm_verifications
+post_image_uploads
+user_settlement_accounts
+post_settlement_accounts
 chat_rooms
 chat_room_members
-messages
-pickups
+chat_messages
+location_verifications
 ```
+
+`participations`에는 픽업 완료 시각도 저장한다.
 
 ---
 
 # 6. 사용자 구조
 
-추후 Supabase Auth를 사용할 예정이므로 인증 사용자와 서비스 사용자 정보를 분리하는 방향을 우선 고려한다.
+Supabase Auth의 인증 사용자와 DormN 서비스 사용자 정보를 분리한다.
 
 예:
 
@@ -208,24 +217,23 @@ auth.users
     │
     │ 1 : 1
     ↓
-profiles
+users
 ```
 
-`profiles`에는 DormN에서 필요한 사용자 정보를 저장한다.
+`public.users`에는 DormN에서 필요한 사용자 정보를 저장한다.
 
-예상 정보:
+현재 `public.users` 정보:
 
 ```text
 id
+kakao_id
 room_number
 dorm_verified
 dorm_verified_at
-bank_name
-bank_account
 created_at
 ```
 
-정확한 컬럼은 ERD 설계 단계에서 확정한다.
+정산 계좌 정보처럼 접근을 제한해야 하는 값은 `dormn_private` 스키마의 별도 테이블에 저장한다.
 
 ---
 
@@ -247,7 +255,7 @@ created_at
 현재 거래 상태
 ```
 
-정확한 컬럼과 타입은 DB 설계 단계에서 확정한다.
+현재 컬럼과 제약조건은 `db/schema.sql` 및 `db/migrations`에 정의한다.
 
 ---
 
@@ -534,7 +542,7 @@ MVP에서는 참여자가 앱에서 바로 참여를 취소하는 기능을 제�
 변경이 필요한 경우 모집자와 협의해주세요.
 ```
 
-추후 채팅에서 모집자와 협의한 뒤 수정하는 방식은 고려할 수 있다.
+필요한 경우 채팅에서 모집자와 협의하는 방식으로 처리한다.
 
 ---
 
@@ -561,7 +569,7 @@ MVP에서는 참여자가 앱에서 바로 참여를 취소하는 기능을 제�
 
 DormN은 기숙사 거주자를 대상으로 한다.
 
-최종적으로는 GPS를 이용하여 특정 시간대에 사용자가 실제 기숙사 범위에 일정 시간 존재했는지를 확인하는 방식을 고려한다.
+GPS를 이용하여 특정 시간대에 사용자가 실제 기숙사 범위에 일정 시간 존재했는지를 확인한다.
 
 예:
 
@@ -582,13 +590,13 @@ dorm_verified = true
 dorm_verified_at = timestamp
 ```
 
-GPS 기능은 MVP 핵심 거래 기능이 완성된 이후 구현한다.
+위치 원본을 장기간 저장하지 않고, 인증 진행 상태와 최종 인증 결과만 저장한다.
 
 ---
 
 # 20. 채팅
 
-추후 두 종류의 채팅을 구현한다.
+다음 두 종류의 채팅을 구현한다.
 
 ```text
 1:1 채팅
@@ -604,63 +612,130 @@ GPS 기능은 MVP 핵심 거래 기능이 완성된 이후 구현한다.
 └── Group Chat Room
 ```
 
-채팅은 초기 핵심 개발 범위에 포함하지 않는다.
+공동구매 상태 변경 시 단체 채팅방에 시스템 메시지를 남길 수 있다.
 
 ---
 
-# 21. Push 알림
+# 21. 알림 범위
 
-Firebase Cloud Messaging을 사용할 예정이다.
+## 확정된 정책
 
-예상 알림:
+Firebase Cloud Messaging(FCM)과 OS 수준의 백그라운드 Push 알림은 사용하지 않는다.
+Firebase 관련 신규 의존성이나 설정도 추가하지 않는다.
+
+알림 기능 자체를 제거하는 것은 아니며, 기존 FastAPI·WebSocket·REST API·Supabase PostgreSQL·Flutter 구조를 재사용한 앱 내부 알림 방식으로 처리한다.
+Supabase Realtime은 별도로 도입하지 않는다.
+
+기능별 처리 방식:
 
 ```text
-모집 마감
-송금 요청
-입금 확인
-상품 주문
-상품 도착
-픽업 요청
-미수령자 알림
+새로운 채팅 메시지       → 기존 WebSocket
+모집 마감                → 채팅방 SYSTEM 메시지
+공동구매 취소            → 채팅방 SYSTEM 메시지
+주문 완료                → 채팅방 SYSTEM 메시지
+상품 도착                → 채팅방 SYSTEM 메시지
+픽업 요청                → 앱 내부 알림
+정산 금액 확정           → 기존 REST API
+송금 및 입금 확인        → 기존 REST API
+거래 완료                → 채팅방 SYSTEM 메시지
+앱 종료 중 발생한 알림   → MVP 범위에서 제외
 ```
 
-Push 역시 핵심 거래 기능 이후 구현한다.
+## 알림 아키텍처 방향
+
+```text
+거래 이벤트 발생
+→ FastAPI가 비즈니스 로직 처리
+→ 필요한 SYSTEM 메시지 또는 앱 내부 알림 데이터를 PostgreSQL에 저장
+→ 앱 연결 중에는 기존 WebSocket으로 실시간 전달
+→ 앱 재접속 시 REST API로 누락된 메시지와 알림 재조회
+→ Flutter에서 앱 내부 알림과 읽지 않은 항목 표시
+```
+
+WebSocket은 앱과 서버가 연결된 동안 실시간 데이터를 전달하는 수단이며,
+FCM과 같은 백그라운드 Push 전송 수단으로 사용하지 않는다.
+앱이 종료되었거나 연결이 끊긴 동안 발생한 이벤트는 DB 저장 데이터를 재조회하는 방식으로 처리한다.
+
+## 아직 확정하지 않은 세부 설계
+
+다음은 설계 후보이며 현재 구현 완료로 간주하지 않는다.
+
+```text
+notifications 테이블 생성 여부
+알림 전용 REST API
+알림 읽음 처리 및 미읽음 개수
+알림 전용 WebSocket과 기존 채팅 WebSocket의 재사용 여부
+앱 내부 알림 목록 및 배지 UI
+재접속 시 데이터 동기화 방식
+미수령자 픽업 알림의 세부 구현
+```
+
+현재 구현된 범위에서는 채팅방 SYSTEM 메시지가 PostgreSQL에 저장되고,
+연결된 클라이언트에 기존 WebSocket으로 전달된다.
 
 ---
 
-# 22. 초기 API 예상
+# 22. 현재 API 개요
 
-확정된 API 명세는 아니며 구현하면서 구체화한다.
+현재 구현된 주요 API는 다음과 같다.
 
 ```text
+GET    /hello
+GET    /db-test
+
 GET    /posts
 POST   /posts
 GET    /posts/{post_id}
+PATCH  /posts/{post_id}/status
 
+POST   /posts/{post_id}/quote
+GET    /posts/{post_id}/participation/me
 POST   /posts/{post_id}/join
 
 GET    /posts/{post_id}/settlement/me
+GET    /posts/{post_id}/settlements
 
 POST   /settlements/{id}/sent
 POST   /settlements/{id}/confirm
 
-PATCH  /posts/{post_id}/status
+POST   /posts/{post_id}/settlement-account
+GET    /posts/{post_id}/settlement-account
+
+POST   /participations/{id}/pickup
+GET    /posts/{post_id}/pickups
 ```
 
-추후:
+사용자 / 인증:
 
 ```text
-POST /auth/kakao
-
 GET /users/me
-
-POST /dorm/verify
-
-POST /pickups/{id}/complete
-
-GET /chatrooms
-POST /chatrooms/{id}/messages
+PATCH /users/me
+GET /users/me/posts
+GET /users/me/participations
+POST /users/me/location-check
+GET /users/me/location-verification
+POST /users/me/dorm-verification
+GET /users/me/settlement-account
+PUT /users/me/settlement-account
+GET /users/search
 ```
+
+채팅 / 이미지 / 상품:
+
+```text
+POST   /post-images
+POST   /products/preview
+GET    /chat/rooms
+GET    /posts/{post_id}/chat
+POST   /chat/direct/{user_id}
+GET    /chat/rooms/{room_id}/messages
+POST   /chat/rooms/{room_id}/messages
+DELETE /chat/rooms/{room_id}/messages/{message_id}
+WS     /ws/chat/{room_id}
+```
+
+Supabase Auth의 Kakao OAuth는 Flutter에서 시작하며, Kakao/Supabase Dashboard 설정이 필요하다.
+
 
 ---
 
@@ -668,7 +743,7 @@ POST /chatrooms/{id}/messages
 
 반드시 대략 다음 순서를 따른다.
 
-## Phase 1 — 프로젝트 환경
+## Phase 1 — 프로젝트 환경 (완료)
 
 ```text
 Repository
@@ -682,12 +757,12 @@ Supabase PostgreSQL 연결 확인
 
 ---
 
-## Phase 2 — DB
+## Phase 2 — DB (핵심 구조 완료)
 
 ```text
 핵심 ERD 설계
 
-profiles
+users
 posts
 participations
 settlements
@@ -709,9 +784,20 @@ Migration 작성
 Supabase PostgreSQL에 적용
 ```
 
+추가 Migration:
+
+```text
+post_image_uploads
+settlement account tables
+chat tables
+pickup_completed_at
+location_verifications
+chat message soft delete
+```
+
 ---
 
-## Phase 3 — FastAPI
+## Phase 3 — FastAPI (완료)
 
 가장 작은 서버부터 만든다.
 
@@ -733,7 +819,7 @@ PostgreSQL
 
 ---
 
-## Phase 4 — 핵심 거래 API
+## Phase 4 — 핵심 거래 API (완료)
 
 순서:
 
@@ -747,11 +833,11 @@ GET /posts/{post_id}
 POST /posts/{post_id}/join
 ```
 
-여기까지 Flutter 없이 API 테스트 도구를 사용해서 먼저 검증한다.
+핵심 API는 백엔드 테스트와 Flutter 연동으로 검증한다.
 
 ---
 
-## Phase 5 — 거래 로직
+## Phase 5 — 거래 로직 (핵심 구현 완료)
 
 ```text
 동시 참여
@@ -765,9 +851,9 @@ Settlement
 
 ---
 
-## Phase 6 — Flutter
+## Phase 6 — Flutter (주요 화면 구현 완료)
 
-백엔드 핵심 기능이 작동한 뒤 Flutter를 연결한다.
+백엔드 핵심 기능을 Flutter와 연결했다.
 
 처음에는:
 
@@ -789,24 +875,22 @@ GET /posts
 정산
 ```
 
-순으로 구현한다.
+순으로 구현했으며, 호실 등록 온보딩 화면과 로그인 후 초기 라우팅은 보완이 필요하다.
 
 ---
 
-## Phase 7 — 부가 기능
+## Phase 7 — 부가 기능 및 운영 보완
 
-핵심 거래가 정상 작동한 이후 추가한다.
+다음 기능은 일부 구현되었고 운영 검증 또는 화면 보완이 필요하다.
 
 ```text
-Kakao Login
-Supabase Auth
-사용자 / 호실 등록
+Kakao Login / Supabase Auth 설정 검증
+사용자 / 호실 등록 화면 완성
 상품 이미지
 Supabase Storage
 1:1 채팅
 공동구매 단체 채팅
 WebSocket
-FCM Push
 픽업
 GPS 인증
 상품 URL 정보 추출
@@ -816,23 +900,22 @@ UI/UX 개선
 
 ---
 
-# 24. 초반에 하지 않을 것
+# 24. 현재 범위에서 제외하는 것
 
-아래 기능을 초반부터 구현하지 않는다.
+아래 기능은 현재 MVP 범위에 포함하지 않는다.
 
 ```text
-카카오 로그인
-GPS
-실시간 채팅
-Push 알림
-AWS
-상품 크롤링
+OS 수준의 Push 알림
+참여자 앱 내 직접 취소
+DormN 내부 결제 / 송금 처리
+AWS 인프라 확장
+복잡한 상품 크롤링
 복잡한 UI
 완벽한 예외처리
 과도한 아키텍처 설계
 ```
 
-핵심 데이터 구조와 거래 로직을 먼저 완성한다.
+송금은 외부 은행 앱에서 사용자가 직접 처리하고, DormN은 계좌 표시와 상태 관리만 제공한다.
 
 ---
 
@@ -929,11 +1012,9 @@ SQL 기본 구조를 이해한 뒤 필요하면 SQLAlchemy 같은 ORM을 도입�
 ```text
 현재 Post API를 만드는 중인데
 
-채팅
-Push
-GPS
-Kakao Login
+결제 시스템
 AWS
+운영 인프라
 ```
 
 등을 미리 추가하지 않는다.
@@ -1051,27 +1132,23 @@ DB 저장 결과
 
 # 28. 현재 최우선 작업
 
-현재 프로젝트는 막 시작한 상태이다.
-
-따라서 지금 당장 집중할 것은 다음이다.
+핵심 거래 기능은 구현되어 있으므로, 지금은 사용자 흐름 완성과 운영 검증에 집중한다.
 
 ```text
-1. 프로젝트 기본 폴더 구조 생성
+1. 호실 등록 Flutter 화면 구현
 
-2. Supabase 프로젝트 생성 및 연결 설정
+2. 로그인 후 호실 등록 / 기숙사 인증 라우팅 연결
 
-3. Supabase PostgreSQL 연결 확인
+3. db/schema.sql과 전체 migrations 적용 절차 정리
 
-4. 핵심 ERD 설계
+4. Supabase 개발 DB에서 전체 거래 흐름 검증
 
-5. SQL Schema 작성
+5. pytest / Flutter 테스트 실행 환경 정리
 
-6. FastAPI 최소 서버 생성
-
-7. FastAPI와 PostgreSQL 연결
+6. 운영 배포, HTTPS, 환경변수, 백업 및 모니터링 준비
 ```
 
-이 단계가 완료되기 전에는 Flutter UI 구현이나 인증, 채팅, GPS 등의 기능으로 넘어가지 않는다.
+OS 수준의 Push 알림, 결제 연동, 참여 취소 기능은 현재 우선순위에 포함하지 않는다.
 
 ---
 
@@ -1109,4 +1186,4 @@ DormN의 핵심 구조는 다음과 같다.
 
 핵심 원칙:
 
-> **DB → FastAPI → Flutter 순서로 핵심 거래 기능을 먼저 만들고, 인증·채팅·Push·GPS 등의 기능은 이후 단계적으로 추가한다.**
+> **DB → FastAPI → Flutter 순서로 핵심 거래 흐름을 검증하고, 필요한 기능만 작은 단위로 추가한다.**

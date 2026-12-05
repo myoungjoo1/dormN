@@ -534,9 +534,9 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
   String _formatDuration(int seconds) {
     final minutes = seconds ~/ 60;
     final remainingSeconds = seconds % 60;
-    if (minutes == 0) return '${remainingSeconds}초';
-    if (remainingSeconds == 0) return '${minutes}분';
-    return '${minutes}분 ${remainingSeconds}초';
+    if (minutes == 0) return '$remainingSeconds초';
+    if (remainingSeconds == 0) return '$minutes분';
+    return '$minutes분 $remainingSeconds초';
   }
 
   String _formatKoreaDateTime(DateTime value) {

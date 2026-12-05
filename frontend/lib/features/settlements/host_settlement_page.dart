@@ -230,15 +230,7 @@ class _HostSettlementPageState extends State<HostSettlementPage> {
     if (value == null) return '-';
     final local = value.toLocal();
     String two(int number) => number.toString().padLeft(2, '0');
-    return local.year.toString() +
-        '-' +
-        two(local.month) +
-        '-' +
-        two(local.day) +
-        ' ' +
-        two(local.hour) +
-        ':' +
-        two(local.minute);
+    return '${local.year}-${two(local.month)}-${two(local.day)} ${two(local.hour)}:${two(local.minute)}';
   }
 
   String get _statusLabel {
@@ -289,7 +281,7 @@ class _HostSettlementPageState extends State<HostSettlementPage> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('입금 확인'),
-        content: Text((participant.roomNumber ?? '참여자') + '의 실제 입금을 확인했나요?'),
+        content: Text('${participant.roomNumber ?? '참여자'}의 실제 입금을 확인했나요?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -498,13 +490,7 @@ class _HostSettlementPageState extends State<HostSettlementPage> {
       builder: (context) => AlertDialog(
         title: const Text('거래별 계좌 확정'),
         content: Text(
-          '은행: ' +
-              account.bankName +
-              '\n계좌번호: ' +
-              account.accountNumber +
-              '\n예금주: ' +
-              account.accountHolderName +
-              '\n\n확정 후에는 이 거래의 계좌를 변경할 수 없습니다.',
+          '은행: ${account.bankName}\n계좌번호: ${account.accountNumber}\n예금주: ${account.accountHolderName}\n\n확정 후에는 이 거래의 계좌를 변경할 수 없습니다.',
         ),
         actions: [
           TextButton(
@@ -624,7 +610,7 @@ class _HostSettlementPageState extends State<HostSettlementPage> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('거래 상태 변경'),
-        content: Text(_nextStatusLabel(nextStatus) + ' 상태로 변경할까요?'),
+        content: Text('${_nextStatusLabel(nextStatus)} 상태로 변경할까요?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -832,7 +818,7 @@ class _HostSettlementPageState extends State<HostSettlementPage> {
                   : Image.network(
                       post.imageUrl!,
                       fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => Container(
+                      errorBuilder: (_, _, _) => Container(
                         color: const Color(0xFFE9EEFF),
                         child: const Icon(
                           Icons.broken_image_outlined,
@@ -861,7 +847,7 @@ class _HostSettlementPageState extends State<HostSettlementPage> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '게시글 #' + widget.postId.toString(),
+                  '게시글 #${widget.postId}',
                   style: const TextStyle(
                     color: Color(0xFF697386),
                     fontSize: 12,
@@ -888,13 +874,13 @@ class _HostSettlementPageState extends State<HostSettlementPage> {
               Expanded(
                 child: _Metric(
                   label: '전체 구매 금액',
-                  value: summary.totalPrice.toString() + '원',
+                  value: '${summary.totalPrice}원',
                 ),
               ),
               Expanded(
                 child: _Metric(
                   label: '전체 구매 수량',
-                  value: post.totalQuantity.toString() + '개',
+                  value: '${post.totalQuantity}개',
                 ),
               ),
             ],
@@ -902,15 +888,15 @@ class _HostSettlementPageState extends State<HostSettlementPage> {
           const Divider(height: 26),
           _InfoRow(
             label: '참여자 수',
-            value: summary.participants.length.toString() + '명',
+            value: '${summary.participants.length}명',
           ),
           _InfoRow(
             label: '참여자 정산 합계',
-            value: summary.participantTotalAmount.toString() + '원',
+            value: '${summary.participantTotalAmount}원',
           ),
           _InfoRow(
             label: '모집자 부담 금액',
-            value: summary.hostAmount.toString() + '원',
+            value: '${summary.hostAmount}원',
           ),
           const SizedBox(height: 10),
           Row(
@@ -921,10 +907,7 @@ class _HostSettlementPageState extends State<HostSettlementPage> {
               ),
               const Spacer(),
               Text(
-                _confirmedAmount.toString() +
-                    '/' +
-                    summary.participantTotalAmount.toString() +
-                    '원',
+                '$_confirmedAmount/${summary.participantTotalAmount}원',
                 style: const TextStyle(
                   color: _blue,
                   fontWeight: FontWeight.w800,
@@ -944,12 +927,7 @@ class _HostSettlementPageState extends State<HostSettlementPage> {
           ),
           const SizedBox(height: 8),
           Text(
-            _confirmedCount.toString() +
-                '/' +
-                summary.participants.length.toString() +
-                '명 확인 · 미확인 금액 ' +
-                _pendingAmount.toString() +
-                '원',
+            '$_confirmedCount/${summary.participants.length}명 확인 · 미확인 금액 $_pendingAmount원',
             style: const TextStyle(color: Color(0xFF697386), fontSize: 12),
           ),
         ],
@@ -1088,7 +1066,7 @@ class _HostSettlementPageState extends State<HostSettlementPage> {
         !isConfirming;
     final amountText = participant.amount == null
         ? '정산 금액 대기'
-        : participant.amount.toString() + '원';
+        : '${participant.amount}원';
 
     return Container(
       margin: const EdgeInsets.only(top: 8),
@@ -1119,7 +1097,7 @@ class _HostSettlementPageState extends State<HostSettlementPage> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  participant.quantity.toString() + '개 · ' + amountText,
+                  '${participant.quantity}개 · $amountText',
                   style: const TextStyle(
                     color: Color(0xFF697386),
                     fontSize: 12,
@@ -1127,10 +1105,7 @@ class _HostSettlementPageState extends State<HostSettlementPage> {
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  '송금 ' +
-                      _dateText(participant.sentAt) +
-                      ' · 확인 ' +
-                      _dateText(participant.confirmedAt),
+                  '송금 ${_dateText(participant.sentAt)} · 확인 ${_dateText(participant.confirmedAt)}',
                   style: const TextStyle(
                     color: Color(0xFF8A92A5),
                     fontSize: 10,
@@ -1405,7 +1380,7 @@ class _HostSettlementPageState extends State<HostSettlementPage> {
                         )
                       : Text(
                           canAdvance
-                              ? _nextStatusLabel(nextStatus!)
+                              ? _nextStatusLabel(nextStatus)
                               : '모든 참여자의 입금 확인 후 진행할 수 있습니다',
                           style: const TextStyle(fontWeight: FontWeight.w800),
                         ),

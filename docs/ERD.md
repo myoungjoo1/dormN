@@ -7,16 +7,32 @@ DormN MVP의 핵심 데이터 구조를 정리한다.
 따라서 `posts.author_id`와 `participations.user_id`도 UUID이며,
 공동구매 글·참여·정산 자체의 ID는 기존처럼 BIGINT를 사용한다.
 
-현재 우선 구현하는 핵심 테이블은 다음 4개이다.
+핵심 거래 테이블은 다음 4개이다.
 
 ```text
 users
 posts
 participations
 settlements
+```
 
-추후 채팅, 픽업, 알림, 수경재 인증 기록 등의 기능이 추가되면
-관련 테이블을 별도로 확장한다.
+현재 기능 확장으로 다음 테이블과 컬럼이 추가되어 있다.
+
+```text
+post_image_uploads
+user_settlement_accounts
+post_settlement_accounts
+chat_rooms
+chat_room_members
+chat_messages
+location_verifications
+participations.pickup_completed_at
+```
+
+알림 정책은 FCM이나 Supabase Realtime을 도입하지 않고,
+기존 WebSocket·REST API·PostgreSQL·Flutter를 활용한 앱 내부 알림 방식이다.
+채팅방 SYSTEM 메시지는 `chat_messages`에 저장하고 WebSocket으로 전달한다.
+픽업 요청용 앱 내부 알림과 알림 전용 저장 구조·API·읽음 처리는 아직 별도 설계 후보이다.
 1. users
 DormN 사용자의 서비스 내 정보를 저장한다.
 비로그인 사용자는 users 테이블에 생성하지 않는다.
@@ -418,8 +434,9 @@ users 테이블에 저장하지 않는다.
 
 거래 종료 후 삭제 가능
 
-정확한 저장 방식과 별도 테이블 구조는
-정산 기능 구현 단계에서 결정한다.
+현재는 다음 private 테이블에 계좌정보를 저장한다.
+`dormn_private.user_settlement_accounts`
+`dormn_private.post_settlement_accounts`
 8. 비로그인 사용자
 비로그인 사용자는 users 테이블에 저장하지 않는다.
 비로그인 상태에서도 다음 기능은 사용할 수 있다.
@@ -432,18 +449,25 @@ users 테이블에 저장하지 않는다.
 채팅
 정산
 
-9. 추후 추가할 테이블
-현재 MVP의 핵심 거래 구조가 완성된 이후 다음 기능을 추가한다.
+9. 현재 추가된 테이블과 컬럼
+
+다음 기능은 Migration으로 추가되어 있다.
+
+```text
+post_image_uploads
+user_settlement_accounts
+post_settlement_accounts
 chat_rooms
 chat_room_members
-messages
+chat_messages
+location_verifications
+participations.pickup_completed_at
+```
 
-pickups
+알림 전용 `notifications` 테이블 생성 여부,
+알림 전용 API, 읽음 처리, 배지 UI, 재접속 동기화 방식은 아직 확정하지 않았다.
+FCM과 Supabase Realtime은 사용하지 않는다.
 
-dorm_verifications
-
-필요에 따라 계좌정보 관리용 테이블도
-정산 기능 구현 단계에서 추가한다.
 10. 현재 핵심 구조
 users
 │
@@ -455,7 +479,7 @@ users
 │
 └── participations
 
-현재 개발에서는 우선 이 네 테이블을 기준으로
+현재 개발에서는 핵심 네 테이블과 Migration으로 추가된 기능을 기준으로
 공동구매 작성
 ↓
 공동구매 조회
@@ -465,5 +489,7 @@ users
 모집 마감
 ↓
 정산
+↓
+주문 / 도착 / 픽업 / 거래 완료
 
-흐름을 완성하는 것을 목표로 한다.
+흐름을 구현한다.

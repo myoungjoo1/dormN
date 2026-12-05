@@ -543,7 +543,7 @@ class _ProductImage extends StatelessWidget {
             : Image.network(
                 url!,
                 fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => const _ImagePlaceholder(),
+                errorBuilder: (_, _, _) => const _ImagePlaceholder(),
               ),
       ),
     );
