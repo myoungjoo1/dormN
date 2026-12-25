@@ -296,7 +296,7 @@ class _DormVerificationPageState extends State<DormVerificationPage> {
             icon: Icons.location_searching_rounded,
             text: verified
                 ? '기숙사 인증 상태는 서버에서 관리됩니다. 이 화면에서는 상태를 임의로 변경하지 않습니다.'
-                : '호실 등록 후 GPS 체류 인증을 진행할 수 있습니다. 최종 인증 상태는 서버에서 관리됩니다.',
+                : 'GPS 체류 인증을 진행해 주세요. 최종 인증 상태는 서버에서 관리됩니다.',
           ),
           if (!verified) ...[
             const SizedBox(height: 14),

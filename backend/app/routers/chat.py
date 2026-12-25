@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, WebSocket, WebSocketDisconnect, status
@@ -290,73 +290,90 @@ def delete_chat_message(
     newly_deleted = False
     with get_connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
-            _require_verified_user(cursor, current_user_id)
-            _get_accessible_room(cursor, room_id, current_user_id)
+            current_user = _require_verified_user(cursor, current_user_id)
+            room = _get_accessible_room(cursor, room_id, current_user_id)
+
+            if room["room_type"] == "GROUP" and room["post_status"] in {
+                "COMPLETED",
+                "CANCELLED",
+            }:
+                raise ApiException(
+                    409,
+                    "CHAT_ROOM_READ_ONLY",
+                    "This group chat is read-only",
+                )
 
             cursor.execute(
                 """
-                SELECT
-                    m.id,
-                    m.sender_id,
-                    u.room_number AS sender_room_number,
-                    m.message_type,
-                    m.body,
-                    m.created_at,
-                    m.deleted_at
-                FROM public.chat_messages AS m
-                LEFT JOIN public.users AS u ON u.id = m.sender_id
-                WHERE m.id = %s
-                  AND m.room_id = %s
-                FOR UPDATE OF m
+                UPDATE public.chat_messages
+                SET deleted_at = NOW()
+                WHERE id = %s
+                  AND room_id = %s
+                  AND sender_id = %s
+                  AND message_type = 'USER'
+                  AND deleted_at IS NULL
+                  AND created_at >= NOW() - %s::INTERVAL
+                RETURNING id, sender_id, message_type, created_at, deleted_at
                 """,
-                (message_id, room_id),
+                (
+                    message_id,
+                    room_id,
+                    current_user_id,
+                    CHAT_MESSAGE_DELETE_WINDOW,
+                ),
             )
             row = cursor.fetchone()
 
             if row is None:
-                raise ApiException(
-                    404,
-                    "CHAT_MESSAGE_NOT_FOUND",
-                    "Chat message not found",
+                # A read after the conditional UPDATE distinguishes the existing
+                # API errors and keeps repeated deletes idempotent.
+                cursor.execute(
+                    """
+                    SELECT
+                        m.id,
+                        m.sender_id,
+                        m.message_type,
+                        m.created_at,
+                        m.deleted_at
+                    FROM public.chat_messages AS m
+                    WHERE m.id = %s
+                      AND m.room_id = %s
+                    """,
+                    (message_id, room_id),
                 )
-            if row["message_type"] != "USER":
-                raise ApiException(
-                    409,
-                    "SYSTEM_MESSAGE_DELETE_NOT_ALLOWED",
-                    "System messages cannot be deleted",
-                )
-            if row["sender_id"] != current_user_id:
-                raise ApiException(
-                    403,
-                    "CHAT_MESSAGE_DELETE_FORBIDDEN",
-                    "Only the sender can delete this message",
-                )
+                row = cursor.fetchone()
 
-            if row["deleted_at"] is None:
-                if datetime.now(timezone.utc) - row["created_at"] > CHAT_MESSAGE_DELETE_WINDOW:
+                if row is None:
+                    raise ApiException(
+                        404,
+                        "CHAT_MESSAGE_NOT_FOUND",
+                        "Chat message not found",
+                    )
+                if row["message_type"] != "USER":
+                    raise ApiException(
+                        409,
+                        "SYSTEM_MESSAGE_DELETE_NOT_ALLOWED",
+                        "System messages cannot be deleted",
+                    )
+                if row["sender_id"] != current_user_id:
+                    raise ApiException(
+                        403,
+                        "CHAT_MESSAGE_DELETE_FORBIDDEN",
+                        "Only the sender can delete this message",
+                    )
+                if row["deleted_at"] is None:
                     raise ApiException(
                         409,
                         "MESSAGE_DELETE_WINDOW_EXPIRED",
                         "The message delete window has expired",
                     )
-
-                cursor.execute(
-                    """
-                    UPDATE public.chat_messages
-                    SET deleted_at = NOW()
-                    WHERE id = %s
-                    RETURNING deleted_at
-                    """,
-                    (message_id,),
-                )
-                updated = cursor.fetchone()
-                row["deleted_at"] = updated["deleted_at"]
+            else:
                 newly_deleted = True
 
     response = ChatMessageResponse(
         id=row["id"],
         sender_id=row["sender_id"],
-        sender_room_number=row["sender_room_number"],
+        sender_room_number=current_user["room_number"],
         message_type=row["message_type"],
         body=DELETED_MESSAGE_BODY,
         created_at=row["created_at"],
@@ -404,7 +421,7 @@ def get_room_messages(
                 FROM public.chat_messages AS m
                 LEFT JOIN public.users AS u ON u.id = m.sender_id
                 WHERE m.room_id = %s
-                  AND (%s IS NULL OR m.id < %s)
+                  AND (%s::BIGINT IS NULL OR m.id < %s)
                 ORDER BY m.id DESC
                 LIMIT %s
                 """,
@@ -436,7 +453,9 @@ async def websocket_chat(websocket: WebSocket, room_id: int):
     await connection_manager.connect(room_id, current_user_id, websocket)
     try:
         while True:
-            await websocket.receive()
+            message = await websocket.receive()
+            if message.get("type") == "websocket.disconnect":
+                break
     except WebSocketDisconnect:
         pass
     except Exception:

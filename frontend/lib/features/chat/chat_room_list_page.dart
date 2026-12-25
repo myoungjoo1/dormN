@@ -7,6 +7,7 @@ import '../../core/api/api_exception.dart';
 import '../../core/api/dormn_api.dart';
 import '../../models/chat_room.dart';
 import '../mypage/mypage_page.dart';
+import '../mypage/purchase_history_page.dart';
 import 'chat_room_page.dart';
 import 'user_search_page.dart';
 
@@ -162,12 +163,6 @@ class _ChatRoomListPageState extends State<ChatRoomListPage> {
     }
   }
 
-  void _showNotImplemented(String message) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
-  }
-
   void _openRoom(ChatRoom room) {
     Navigator.of(
       context,
@@ -195,8 +190,14 @@ class _ChatRoomListPageState extends State<ChatRoomListPage> {
       _openMypage();
       return;
     }
-    if (index != 2) {
-      _showNotImplemented('해당 메뉴는 다음 단계에서 연결됩니다.');
+    if (index == 1) {
+      Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => const PurchaseHistoryPage(
+            initialTab: PurchaseHistoryTab.participated,
+          ),
+        ),
+      );
     }
   }
 

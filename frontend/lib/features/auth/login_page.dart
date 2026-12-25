@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -5,7 +7,10 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 const kakaoRedirectUrl = 'io.dormn.app://login-callback';
 
 class LoginPage extends StatefulWidget {
-  const LoginPage({super.key});
+  const LoginPage({this.onBrowseAsGuest, this.returnAfterSignIn = false, super.key});
+
+  final VoidCallback? onBrowseAsGuest;
+  final bool returnAfterSignIn;
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -13,6 +18,27 @@ class LoginPage extends StatefulWidget {
 
 class _LoginPageState extends State<LoginPage> {
   bool _isLoading = false;
+  StreamSubscription<AuthState>? _authSubscription;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.returnAfterSignIn) {
+      _authSubscription = Supabase.instance.client.auth.onAuthStateChange.listen(
+        (state) {
+          if (mounted && state.session != null) {
+            Navigator.of(context).pop(true);
+          }
+        },
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _authSubscription?.cancel();
+    super.dispose();
+  }
 
   Future<void> _signInWithKakao() async {
     setState(() => _isLoading = true);
@@ -70,15 +96,20 @@ class _LoginPageState extends State<LoginPage> {
                           ),
                           icon: const Icon(Icons.chat_bubble_rounded, size: 18),
                           label: Text(
-                            _isLoading ? '카카오 로그인 중...' : '카카오로 시작하기',
+                            _isLoading
+                                ? '카카오 로그인 중...'
+                                : '카카오 로그인 / 회원가입',
                             style: const TextStyle(fontWeight: FontWeight.w700),
                           ),
                         ),
                       ),
-                      TextButton(
-                        onPressed: () => _showMessage('로그인 후 공동구매를 이용할 수 있어요.'),
-                        child: const Text('로그인 없이 둘러보기  ›'),
-                      ),
+                      if (widget.onBrowseAsGuest != null)
+                        TextButton(
+                          onPressed: _isLoading
+                              ? null
+                              : widget.onBrowseAsGuest,
+                          child: const Text('로그인 없이 둘러보기  ›'),
+                        ),
                       const Text(
                         '시작 시 DormN 이용약관 및 개인정보 처리방침에 동의하게 됩니다.',
                         textAlign: TextAlign.center,

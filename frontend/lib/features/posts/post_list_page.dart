@@ -57,7 +57,7 @@ class _PostListPageState extends State<PostListPage> {
         });
         return;
       }
-      if (_activeUserId != null && _activeUserId != session.user.id) {
+      if (_activeUserId != session.user.id) {
         _profileRequestVersion += 1;
         _activeUserId = session.user.id;
         setState(() {

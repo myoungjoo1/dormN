@@ -16,7 +16,7 @@ from app.routers.chat import (
     send_chat_message,
     websocket_chat,
 )
-from app.schemas.chat import ChatMessageCreateRequest
+from app.schemas.chat import ChatMessageCreateRequest, ChatMessageResponse
 
 
 CURRENT_USER_ID = UUID("11111111-1111-1111-1111-111111111111")
@@ -61,11 +61,13 @@ class FakeConnection:
 
 
 class FakeWebSocket:
-    def __init__(self, headers=None):
+    def __init__(self, headers=None, receive_messages=None):
         self.headers = headers or {}
         self.accepted = False
         self.closed_code = None
         self.sent = []
+        self.receive_messages = list(receive_messages or [])
+        self.receive_calls = 0
 
     async def accept(self):
         self.accepted = True
@@ -74,6 +76,9 @@ class FakeWebSocket:
         self.closed_code = code
 
     async def receive(self):
+        self.receive_calls += 1
+        if self.receive_messages:
+            return self.receive_messages.pop(0)
         raise WebSocketDisconnect()
 
     async def send_json(self, message):
@@ -130,6 +135,14 @@ def message_row(
 
 
 class ChatRoomTest(unittest.TestCase):
+    def test_message_id_and_cursor_types_match_bigint_database_id(self):
+        self.assertIs(ChatMessageResponse.model_fields["id"].annotation, int)
+        self.assertIs(get_room_messages.__annotations__["room_id"], int)
+        self.assertEqual(
+            get_room_messages.__annotations__["before_id"],
+            int | None,
+        )
+
     def test_message_is_saved_for_authorized_user(self):
         connection = FakeConnection(
             fetchone_rows=[
@@ -212,10 +225,34 @@ class ChatRoomTest(unittest.TestCase):
         self.assertEqual([message.id for message in result["data"]], [99, 98])
         query, params = connection.cursor_instance.calls[-1]
         self.assertIn("m.id < %s", query)
+        self.assertIn("%s::BIGINT IS NULL", query)
         self.assertIn("WHEN m.deleted_at IS NULL THEN m.body", query)
         self.assertEqual(
             params,
             ("삭제된 메시지입니다.", 100, 100, 100, 50),
+        )
+
+    def test_initial_message_page_accepts_missing_before_id(self):
+        connection = FakeConnection(
+            fetchone_rows=[verified_user(), accessible_room()],
+            fetchall_rows=[message_row(102), message_row(101)],
+        )
+
+        with patch("app.routers.chat.get_connection", return_value=connection):
+            result = get_room_messages(
+                100,
+                before_id=None,
+                limit=50,
+                current_user_id=CURRENT_USER_ID,
+            )
+
+        self.assertEqual([message.id for message in result["data"]], [102, 101])
+        query, params = connection.cursor_instance.calls[-1]
+        self.assertIn("%s::BIGINT IS NULL", query)
+        self.assertIn("ORDER BY m.id DESC", query)
+        self.assertEqual(
+            params,
+            ("삭제된 메시지입니다.", 100, None, None, 50),
         )
 
     def test_sender_can_soft_delete_recent_message_in_read_only_room(self):
@@ -368,7 +405,10 @@ class ChatRoomTest(unittest.TestCase):
         self.assertEqual(background_tasks.tasks, [])
 
     def test_websocket_connects_and_disconnects_cleanly(self):
-        websocket = FakeWebSocket({"authorization": "Bearer access-token"})
+        websocket = FakeWebSocket(
+            {"authorization": "Bearer access-token"},
+            receive_messages=[{"type": "websocket.disconnect", "code": 1000}],
+        )
         connection = FakeConnection(
             fetchone_rows=[verified_user(), accessible_room()]
         )
@@ -383,6 +423,7 @@ class ChatRoomTest(unittest.TestCase):
 
         self.assertTrue(websocket.accepted)
         self.assertIsNone(websocket.closed_code)
+        self.assertEqual(websocket.receive_calls, 1)
         self.assertEqual(manager._connections, {})
 
     def test_websocket_rejects_user_without_room_access(self):

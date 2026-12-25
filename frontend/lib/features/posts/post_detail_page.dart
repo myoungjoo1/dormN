@@ -7,9 +7,11 @@ import '../../core/api/api_exception.dart';
 import '../../core/api/dormn_api.dart';
 import '../../models/participation.dart';
 import '../../models/post.dart';
+import '../auth/login_page.dart';
 import '../chat/chat_room_page.dart';
 import '../settlements/host_settlement_page.dart';
 import '../settlements/my_settlement_page.dart';
+import '../verification/location_verification_page.dart';
 
 const _blue = Color(0xFF3156D9);
 const _pageBackground = Color(0xFFF7F8FC);
@@ -60,6 +62,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
   final _api = const DormNApi();
   Post? _post;
   String? _currentUserId;
+  bool? _dormVerified;
   MyParticipation? _myParticipation;
   ParticipationQuote? _quote;
   String? _quoteError;
@@ -79,14 +82,18 @@ class _PostDetailPageState extends State<PostDetailPage> {
 
   bool get _isJoined => _myParticipation?.isJoined == true;
 
-  bool get _canJoin =>
-      _currentUserId != null &&
+  bool get _canSelectJoin =>
       !_isAuthor &&
       !_isJoined &&
-      _participationError == null &&
       _post?.status == 'RECRUITING' &&
       _post!.deadline.isAfter(DateTime.now()) &&
       _post!.remainingQuantity > 0;
+
+  bool get _canJoin =>
+      _canSelectJoin &&
+      _currentUserId != null &&
+      _dormVerified == true &&
+      _participationError == null;
 
   bool get _canViewSettlement {
     final post = _post;
@@ -135,14 +142,23 @@ class _PostDetailPageState extends State<PostDetailPage> {
       MyParticipation? myParticipation;
       String? participationError;
       final accessToken = _getAccessToken();
+      bool? dormVerified;
+      if (currentUserId != null && accessToken != null && accessToken.isNotEmpty) {
+        try {
+          final profile = await _api.getMyProfile(accessToken);
+          dormVerified = profile.dormVerified;
+        } catch (_) {
+          // The participation API remains authoritative if this optional read fails.
+        }
+      }
       if (!isAuthor && accessToken != null && accessToken.isNotEmpty) {
         try {
           final loader = widget.participationLoader ?? _api.getMyParticipation;
           myParticipation = await loader(widget.postId, accessToken);
         } on ApiException catch (error) {
-          participationError = error.code == 'DORM_VERIFICATION_REQUIRED'
-              ? '기숙사 인증을 완료한 사용자만 공동구매에 참여할 수 있어요.'
-              : '참여 여부를 확인하지 못했습니다. 잠시 후 다시 시도해주세요.';
+          if (error.code != 'DORM_VERIFICATION_REQUIRED') {
+            participationError = '참여 여부를 확인하지 못했습니다. 잠시 후 다시 시도해주세요.';
+          }
         } catch (_) {
           participationError = '참여 여부를 확인하지 못했습니다. 잠시 후 다시 시도해주세요.';
         }
@@ -159,6 +175,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
       setState(() {
         _post = post;
         _currentUserId = currentUserId;
+        _dormVerified = dormVerified;
         _myParticipation = myParticipation;
         _participationError = participationError;
         _quote = null;
@@ -168,6 +185,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
       });
 
       if (!isAuthor &&
+          dormVerified == true &&
           participationError == null &&
           myParticipation?.isJoined != true) {
         _scheduleQuote();
@@ -280,7 +298,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
 
   void _changeQuantity(int delta) {
     final post = _post;
-    if (!_canJoin || post == null) return;
+    if (!_canSelectJoin || post == null) return;
     final next = (_quantity + delta).clamp(1, post.remainingQuantity).toInt();
     if (next == _quantity) return;
     setState(() => _quantity = next);
@@ -307,63 +325,130 @@ class _PostDetailPageState extends State<PostDetailPage> {
 
   Future<void> _requestJoin() async {
     final post = _post;
-    final quote = _quote;
-    if (!_canJoin ||
-        post == null ||
-        quote == null ||
-        quote.quantity != _quantity ||
-        _isQuoteLoading ||
-        _isJoining) {
-      return;
-    }
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('공동구매 참여 확인'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              post.productName,
-              style: const TextStyle(fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 14),
-            _DialogRow(label: '신청 수량', value: '$_quantity개'),
-            _DialogRow(label: '예상 부담 금액', value: '${quote.estimatedAmount}원'),
-            _DialogRow(label: '픽업 장소', value: post.pickupLocation),
-            const SizedBox(height: 12),
-            const Text(
-              '모집 마감 후 최종 정산 금액이 확정됩니다.',
-              style: TextStyle(color: Color(0xFF697386), fontSize: 12),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('취소'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('참여 확정'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || confirmed != true) return;
-
+    if (!_canSelectJoin || post == null || _isJoining) return;
+    final selectedQuantity = _quantity;
     setState(() => _isJoining = true);
     try {
-      final accessToken = _getAccessToken();
+      var accessToken = _getAccessToken();
       if (accessToken == null || accessToken.isEmpty) {
-        _showMessage('참여하려면 로그인이 필요합니다.');
+        final signedIn = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            builder: (_) => const LoginPage(returnAfterSignIn: true),
+          ),
+        );
+        if (!mounted || signedIn != true) return;
+        accessToken = _getAccessToken();
+        if (accessToken == null || accessToken.isEmpty) {
+          _showMessage('로그인 상태를 확인하지 못했습니다. 다시 시도해주세요.');
+          return;
+        }
+        setState(() {
+          _currentUserId = _getCurrentUserId();
+          _dormVerified = null;
+        });
+      }
+
+      var profile = await _api.getMyProfile(accessToken);
+      if (!profile.dormVerified) {
+        final verified = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            builder: (_) => const LocationVerificationPage(),
+          ),
+        );
+        if (!mounted || verified != true) {
+          if (mounted) _showMessage('기숙사 위치 인증 후 공동구매에 참여할 수 있어요.');
+          return;
+        }
+        accessToken = _getAccessToken();
+        if (accessToken == null || accessToken.isEmpty) {
+          _showMessage('로그인 상태를 확인하지 못했습니다. 다시 시도해주세요.');
+          return;
+        }
+        profile = await _api.getMyProfile(accessToken);
+      }
+      if (!profile.dormVerified) {
+        _showMessage('서버에서 기숙사 인증 완료를 확인하지 못했습니다. 다시 확인해주세요.');
         return;
       }
 
+      if (!_canSelectJoin) {
+        _showMessage('현재 공동구매에 참여할 수 없습니다.');
+        return;
+      }
+      setState(() {
+        _currentUserId = _getCurrentUserId() ?? _currentUserId;
+        _dormVerified = profile.dormVerified;
+      });
+
+      try {
+        final participationLoader =
+            widget.participationLoader ?? _api.getMyParticipation;
+        final existing = await participationLoader(widget.postId, accessToken);
+        if (existing.isJoined) {
+          setState(() {
+            _myParticipation = existing;
+            _participationError = null;
+          });
+          _showMessage('이미 참여한 공동구매입니다.');
+          return;
+        }
+      } on ApiException catch (error) {
+        if (error.code != 'DORM_VERIFICATION_REQUIRED') rethrow;
+      }
+
+      final quoteLoader = widget.quoteLoader ?? _api.quoteParticipation;
+      final quote = await quoteLoader(widget.postId, selectedQuantity, accessToken);
+      if (!mounted) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('공동구매 참여 확인'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                post.productName,
+                style: const TextStyle(fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 14),
+              _DialogRow(label: '신청 수량', value: '$selectedQuantity개'),
+              _DialogRow(label: '예상 부담 금액', value: '${quote.estimatedAmount}원'),
+              _DialogRow(label: '픽업 장소', value: post.pickupLocation),
+              const SizedBox(height: 12),
+              const Text(
+                '모집 마감 후 최종 정산 금액이 확정됩니다.',
+                style: TextStyle(color: Color(0xFF697386), fontSize: 12),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('취소'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('참여 확정'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+
+      // Re-read the server-owned verification state immediately before joining.
+      profile = await _api.getMyProfile(accessToken);
+      if (!profile.dormVerified) {
+        setState(() => _dormVerified = false);
+        _showMessage('기숙사 인증 상태가 확인되지 않아 참여할 수 없습니다.');
+        return;
+      }
       final loader = widget.joinLoader ?? _api.joinPost;
-      final participation = await loader(widget.postId, _quantity, accessToken);
+      final participation = await loader(
+        widget.postId,
+        selectedQuantity,
+        accessToken,
+      );
       if (!mounted) return;
 
       setState(() {
@@ -408,7 +493,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
       case 'INVALID_ACCESS_TOKEN':
         return '참여하려면 로그인이 필요합니다.';
       case 'DORM_VERIFICATION_REQUIRED':
-        return '기숙사 인증을 완료한 사용자만 공동구매에 참여할 수 있어요.';
+        return '기숙사 위치 인증을 완료한 사용자만 참여할 수 있어요.';
       default:
         return '공동구매 참여에 실패했습니다. 잠시 후 다시 시도해주세요.';
     }
@@ -493,7 +578,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
   @override
   Widget build(BuildContext context) {
     final post = _post;
-    final showJoinBar = post != null && _currentUserId != null && !_isAuthor;
+    final showJoinBar = post != null && !_isAuthor;
     final settlementBar = _canViewSettlement ? _buildSettlementBar() : null;
     final bottomBar =
         settlementBar ??
@@ -803,10 +888,14 @@ class _PostDetailPageState extends State<PostDetailPage> {
 
   Widget _buildJoinBar() {
     final post = _post!;
-    final canChangeQuantity = _canJoin;
+    final canChangeQuantity = _canSelectJoin;
+    final hasVerifiedAccount =
+        _currentUserId != null && _dormVerified == true && _participationError == null;
     final hasValidQuote = _quote != null && _quote!.quantity == _quantity;
     final enabled =
-        canChangeQuantity && hasValidQuote && !_isQuoteLoading && !_isJoining;
+        canChangeQuantity &&
+        !_isJoining &&
+        (!hasVerifiedAccount || (hasValidQuote && !_isQuoteLoading));
     return SafeArea(
       top: false,
       child: Container(
@@ -866,7 +955,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
                   style: TextStyle(color: Color(0xFF697386), fontSize: 12),
                 ),
                 const Spacer(),
-                if (_isQuoteLoading)
+                if (hasVerifiedAccount && _isQuoteLoading)
                   const SizedBox(
                     width: 18,
                     height: 18,
@@ -874,7 +963,13 @@ class _PostDetailPageState extends State<PostDetailPage> {
                   )
                 else
                   Text(
-                    _quote == null ? '-' : '${_quote!.estimatedAmount}원',
+                    _quote != null
+                        ? '${_quote!.estimatedAmount}원'
+                        : hasVerifiedAccount
+                        ? '-'
+                        : _currentUserId == null
+                        ? '로그인 후 확인'
+                        : '인증 후 확인',
                     style: const TextStyle(
                       color: _blue,
                       fontSize: 18,
@@ -883,7 +978,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
                   ),
               ],
             ),
-            if (_quote != null) ...[
+            if (hasVerifiedAccount && _quote != null) ...[
               const SizedBox(height: 6),
               Align(
                 alignment: Alignment.centerRight,
@@ -896,7 +991,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
                 ),
               ),
             ],
-            if (_quoteError != null) ...[
+            if (hasVerifiedAccount && _quoteError != null) ...[
               const SizedBox(height: 6),
               Align(
                 alignment: Alignment.centerRight,
@@ -922,6 +1017,10 @@ class _PostDetailPageState extends State<PostDetailPage> {
                 child: Text(
                   _isJoining
                       ? '참여 처리 중'
+                      : _currentUserId == null
+                      ? '로그인하고 참여하기'
+                      : _dormVerified != true
+                      ? '기숙사 인증 후 참여하기'
                       : _quoteError != null
                       ? '예상 금액을 확인해주세요'
                       : _isQuoteLoading

@@ -430,13 +430,6 @@ def complete_dorm_verification(
                         "data": UserResponse.model_validate(row),
                     }
 
-                if row["room_number"] is None or not row["room_number"].strip():
-                    raise ApiException(
-                        409,
-                        "ROOM_NUMBER_REQUIRED",
-                        "Room number registration is required",
-                    )
-
                 if row["location_status"] != LOCATION_STATUS_COMPLETED:
                     raise ApiException(
                         409,

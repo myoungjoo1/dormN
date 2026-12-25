@@ -59,10 +59,26 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       widget.room.isGroup &&
       (_postStatus == 'COMPLETED' || _postStatus == 'CANCELLED');
 
+  bool get _canDeleteMessages =>
+      widget.room.isDirect ||
+      (_statusError == null && !_isGroupStatusUnknown && !_isReadOnly);
+
   bool get _canUseComposer =>
       _error == null &&
       (widget.room.isDirect ||
           (_statusError == null && !_isGroupStatusUnknown && !_isReadOnly));
+
+  bool _canDeleteMessage(ChatMessage message) {
+    final messageAge = DateTime.now().toUtc().difference(
+      message.createdAt.toUtc(),
+    );
+    return _canDeleteMessages &&
+        _isMine(message) &&
+        message.isUserMessage &&
+        !message.isDeleted &&
+        !_deletingMessageIds.contains(message.id) &&
+        messageAge <= const Duration(minutes: 10);
+  }
 
   String get _composerDisabledMessage {
     if (_isReadOnly) return '거래가 종료된 채팅방입니다.';
@@ -91,7 +107,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       case 'CHAT_ACCESS_FORBIDDEN':
         return '이 채팅방에 접근할 권한이 없습니다.';
       case 'CHAT_ROOM_READ_ONLY':
-        return '거래가 종료되어 메시지를 보낼 수 없습니다.';
+        return '거래가 종료되어 메시지를 보내거나 삭제할 수 없습니다.';
       case 'CHAT_MESSAGE_NOT_FOUND':
         return '삭제할 메시지를 찾을 수 없습니다.';
       case 'CHAT_MESSAGE_DELETE_FORBIDDEN':
@@ -461,12 +477,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   }
 
   Future<void> _deleteMessage(ChatMessage message) async {
-    if (!_isMine(message) ||
-        !message.isUserMessage ||
-        message.isDeleted ||
-        _deletingMessageIds.contains(message.id)) {
-      return;
-    }
+    if (!_canDeleteMessage(message)) return;
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -739,10 +750,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                   message: message,
                   isMine: _isMine(message),
                   time: _formatTime(message.createdAt),
-                  onDelete:
-                      _isMine(message) &&
-                          message.isUserMessage &&
-                          !message.isDeleted
+                  onDelete: _canDeleteMessage(message)
                       ? () => _deleteMessage(message)
                       : null,
                 ),

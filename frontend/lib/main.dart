@@ -96,6 +96,14 @@ class _AuthGateState extends State<AuthGate> {
 
   @override
   Widget build(BuildContext context) {
-    return _session == null ? const LoginPage() : const PostListPage();
+    return _session == null
+        ? LoginPage(
+            onBrowseAsGuest: () {
+              Navigator.of(context).push<void>(
+                MaterialPageRoute(builder: (_) => const PostListPage()),
+              );
+            },
+          )
+        : const PostListPage();
   }
 }

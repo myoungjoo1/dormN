@@ -162,12 +162,6 @@ class _MypagePageState extends State<MypagePage> {
     }
   }
 
-  void _showNotImplemented(String label) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text('$label 기능은 다음 단계에서 연결됩니다.')));
-  }
-
   Future<void> _openChat() async {
     await Navigator.of(
       context,
@@ -257,7 +251,7 @@ class _MypagePageState extends State<MypagePage> {
       return;
     }
     if (index == 1) {
-      _showNotImplemented('참여내역');
+      _openHistory(PurchaseHistoryTab.participated);
     }
   }
 

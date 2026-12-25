@@ -1,495 +1,68 @@
-# DormN ERD
+﻿# DormN ERD 및 현재 Supabase 스키마
 
-DormN MVP의 핵심 데이터 구조를 정리한다.
+이 문서는 2026-12-24 현재 연결된 Supabase PostgreSQL의 시스템 카탈로그를 읽기 전용으로 확인해 작성했다. 행 데이터, 계좌 값, 토큰, 비밀 설정 값은 포함하지 않는다. 전체 DDL 스냅샷은 [`db/schema.sql`](../db/schema.sql)에 있다. 이 문서와 SQL 파일은 구조 기록이며 migration으로 실행하지 않았다.
 
-사용자 식별자는 Supabase Auth의 `auth.users.id` UUID를 기준으로 한다.
-`public.users.id`는 같은 UUID를 저장하고 `auth.users(id)`를 참조한다.
-따라서 `posts.author_id`와 `participations.user_id`도 UUID이며,
-공동구매 글·참여·정산 자체의 ID는 기존처럼 BIGINT를 사용한다.
+## 관계
 
-핵심 거래 테이블은 다음 4개이다.
-
-```text
-users
-posts
-participations
-settlements
+```mermaid
+erDiagram
+    AUTH_USERS ||--|| USERS : identity
+    USERS ||--o{ POSTS : authors
+    USERS ||--o{ PARTICIPATIONS : joins
+    POSTS ||--o{ PARTICIPATIONS : has
+    PARTICIPATIONS ||--o| SETTLEMENTS : settles
+    USERS ||--o{ POST_IMAGE_UPLOADS : uploads
+    POSTS ||--o| POST_IMAGE_UPLOADS : claims
+    POSTS ||--o| CHAT_ROOMS : group_room
+    CHAT_ROOMS ||--o{ CHAT_ROOM_MEMBERS : has
+    USERS ||--o{ CHAT_ROOM_MEMBERS : joins
+    CHAT_ROOMS ||--o{ CHAT_MESSAGES : contains
+    USERS ||--o{ CHAT_MESSAGES : sends
+    USERS ||--o| USER_SETTLEMENT_ACCOUNTS : owns
+    POSTS ||--o| POST_SETTLEMENT_ACCOUNTS : uses
+    USERS ||--o| LOCATION_VERIFICATIONS : verifies
 ```
 
-현재 기능 확장으로 다음 테이블과 컬럼이 추가되어 있다.
+`users.id`는 `auth.users.id`와 같은 UUID다. 게시글, 참여, 정산, 채팅방과 메시지 식별자는 BIGINT identity다. 계좌와 위치 인증 테이블은 `dormn_private` schema에 있다.
 
-```text
-post_image_uploads
-user_settlement_accounts
-post_settlement_accounts
-chat_rooms
-chat_room_members
-chat_messages
-location_verifications
-participations.pickup_completed_at
-```
+## 테이블과 주요 제약
 
-알림 정책은 FCM이나 Supabase Realtime을 도입하지 않고,
-기존 WebSocket·REST API·PostgreSQL·Flutter를 활용한 앱 내부 알림 방식이다.
-채팅방 SYSTEM 메시지는 `chat_messages`에 저장하고 WebSocket으로 전달한다.
-픽업 요청용 앱 내부 알림과 알림 전용 저장 구조·API·읽음 처리는 아직 별도 설계 후보이다.
-1. users
-DormN 사용자의 서비스 내 정보를 저장한다.
-비로그인 사용자는 users 테이블에 생성하지 않는다.
-카카오 로그인을 완료한 사용자가 DormN 계정을 가지게 되며,
-수경재 인증을 완료하기 전까지는 일부 기능만 사용할 수 있다.
-컬럼
-컬럼	타입	제약조건	역할
-id	UUID	PRIMARY KEY, auth.users(id) FK	Supabase Auth 사용자 ID
-kakao_id	TEXT	UNIQUE, NULL 가능	카카오 계정 식별값
-room_number	VARCHAR(20)	UNIQUE, NULL 가능	DormN에서 사용하는 호실명
-dorm_verified	BOOLEAN	NOT NULL, DEFAULT FALSE	수경재 인증 완료 여부
-dorm_verified_at	TIMESTAMPTZ	NULL 가능	수경재 인증 완료 시각
-created_at	TIMESTAMPTZ	NOT NULL, DEFAULT NOW()	DormN 계정 생성 시각
+| 테이블 | 컬럼 | 주요 제약 및 용도 |
+| --- | --- | --- |
+| `public.users` | `id UUID`, `kakao_id TEXT?`, `room_number VARCHAR(20)?`, `dorm_verified BOOLEAN`, `dorm_verified_at TIMESTAMPTZ?`, `created_at TIMESTAMPTZ` | PK `id`; `auth.users(id)` FK `RESTRICT`; `kakao_id`, `room_number` UNIQUE; 호실 형식 CHECK. 호실은 nullable이며 DB에 컬럼이 있다는 사실이 앱의 호실 등록 절차를 뜻하지 않는다. |
+| `public.posts` | `id BIGINT identity`, `author_id UUID`, `product_name VARCHAR(200)`, `product_url TEXT?`, `image_url TEXT?`, `total_price INTEGER`, `total_quantity INTEGER`, `host_quantity INTEGER`, `deadline TIMESTAMPTZ`, `pickup_location VARCHAR(200)`, `shortfall_policy VARCHAR(30)`, `status VARCHAR(30)`, `created_at TIMESTAMPTZ` | PK; author FK `RESTRICT`; 가격·수량 양수, host 수량 범위, 미달 정책 및 거래 상태 CHECK. |
+| `public.participations` | `id BIGINT identity`, `post_id BIGINT`, `user_id UUID`, `quantity INTEGER`, `created_at TIMESTAMPTZ`, `pickup_completed_at TIMESTAMPTZ?` | PK; post FK `CASCADE`, user FK `RESTRICT`; quantity ≥ 1; `(post_id,user_id)` UNIQUE. |
+| `public.settlements` | `id BIGINT identity`, `participation_id BIGINT`, `amount INTEGER`, `payment_status VARCHAR(20)`, `sent_at TIMESTAMPTZ?`, `confirmed_at TIMESTAMPTZ?`, `created_at TIMESTAMPTZ` | PK; participation FK `CASCADE` 및 UNIQUE; amount ≥ 0; 상태는 `UNPAID`, `SENT`, `CONFIRMED`. |
+| `public.post_image_uploads` | `id UUID`, `user_id UUID`, `storage_path TEXT`, `content_type VARCHAR(32)`, `size_bytes INTEGER`, `expires_at TIMESTAMPTZ`, `claimed_post_id BIGINT?`, `claimed_at TIMESTAMPTZ?`, `created_at TIMESTAMPTZ` | PK; user FK `CASCADE`, claimed post FK `RESTRICT`; 경로 UNIQUE, claimed post UNIQUE; JPEG/PNG/WEBP 및 5 MiB 제한; 만료 시각과 claim 컬럼 쌍 CHECK. |
+| `public.chat_rooms` | `id BIGINT identity`, `room_type VARCHAR(10)`, `post_id BIGINT?`, `dm_user_a UUID?`, `dm_user_b UUID?`, `created_at TIMESTAMPTZ` | PK; post 및 두 사용자 FK `RESTRICT`; GROUP/DM별 컬럼 조합 CHECK; GROUP post와 정렬된 DM 사용자 쌍에 partial UNIQUE index. |
+| `public.chat_room_members` | `room_id BIGINT`, `user_id UUID`, `joined_at TIMESTAMPTZ` | `(room_id,user_id)` PK; room FK `CASCADE`, user FK `RESTRICT`; 사용자별 목록 index. |
+| `public.chat_messages` | `id BIGINT identity`, `room_id BIGINT`, `sender_id UUID?`, `message_type VARCHAR(10)`, `body TEXT`, `created_at TIMESTAMPTZ`, `deleted_at TIMESTAMPTZ?` | PK; room FK `CASCADE`, sender FK `RESTRICT`; USER/SYSTEM 및 sender 조합 CHECK; 본문 1–2000자, 공백만인 본문 금지. `(room_id,id DESC)` cursor index. 삭제는 `deleted_at` soft delete. |
+| `dormn_private.user_settlement_accounts` | `user_id UUID`, `bank_name VARCHAR(100)`, `account_number VARCHAR(100)`, `account_holder_name VARCHAR(100)`, `created_at TIMESTAMPTZ`, `updated_at TIMESTAMPTZ` | `user_id` PK/FK `CASCADE`; 세 문자열은 trim 전후 동일하고 비어 있지 않도록 CHECK. |
+| `dormn_private.post_settlement_accounts` | `post_id BIGINT`, `bank_name VARCHAR(100)`, `account_number VARCHAR(100)`, `account_holder_name VARCHAR(100)`, `registered_at TIMESTAMPTZ` | `post_id` PK/FK `CASCADE`; 계좌 문자열 CHECK. |
+| `dormn_private.location_verifications` | `user_id UUID`, `verification_date DATE?`, `status VARCHAR(30)`, `valid_check_count INTEGER`, `first_valid_at TIMESTAMPTZ?`, `last_valid_at TIMESTAMPTZ?`, `last_check_at TIMESTAMPTZ?`, `completed_at TIMESTAMPTZ?`, `updated_at TIMESTAMPTZ` | `user_id` PK/FK `CASCADE`; 상태 CHECK (`NOT_STARTED`, `IN_PROGRESS`, `COMPLETED`, `OUT_OF_RANGE`, `EXPIRED`); 확인 횟수 ≥ 0. |
 
+`?`는 nullable 컬럼이다. 나머지 컬럼은 NOT NULL이며, 실제 DEFAULT는 DDL 스냅샷에 기록했다.
 
-예시
-카카오 로그인만 완료한 상태:
-id = Auth UUID
-kakao_id = "kakao_user_123"
-room_number = NULL
-dorm_verified = false
-dorm_verified_at = NULL
+## 인덱스
 
-수경재 인증까지 완료한 상태:
-id = 같은 Auth UUID
-kakao_id = "kakao_user_123"
-room_number = "717-1"
-dorm_verified = true
-dorm_verified_at = 인증 완료 시각
+PK와 UNIQUE 제약에서 생성되는 인덱스 외의 현재 인덱스:
 
-room_number
-DormN에서는 일반 닉네임을 사용하지 않는다.
-사용자가 다른 사용자에게 표시되는 이름은 호실명이다.
-예:
-717-1
-717-2
-709-1
+- `post_image_uploads_unclaimed_expiry_idx (expires_at) WHERE claimed_post_id IS NULL`
+- `chat_rooms_group_post_uq (post_id) WHERE room_type = 'GROUP'` UNIQUE
+- `chat_rooms_dm_pair_uq (dm_user_a, dm_user_b) WHERE room_type = 'DM'` UNIQUE
+- `chat_room_members_user_idx (user_id, room_id)`
+- `chat_messages_room_cursor_idx (room_id, id DESC)`
 
-한 호실명은 한 사용자만 사용할 수 있다.
-따라서 room_number에는 UNIQUE 제약조건을 적용한다.
-카카오 로그인 직후에는 아직 호실 인증을 하지 않았기 때문에
-room_number는 NULL일 수 있다.
-수경재 인증
-최종 가입 흐름은 다음과 같다.
-카카오 로그인
-↓
-수경재 위치 + 시간 기반 인증
-↓
-호실명 설정
-↓
-인증 성공
+## RLS와 DB 권한 관찰
 
-인증이 완료되면:
-dorm_verified = true
-dorm_verified_at = 인증 시각
+현재 `pg_policies`에는 `public`, `dormn_private` 정책이 없다.
 
-으로 변경한다.
-개인정보 저장 원칙
-users 테이블에는 서비스 운영에 필요한 최소한의 정보만 저장한다.
-다음 정보는 저장하지 않는다.
-실명
-학번
-학생증 정보
-GPS 원본 위치 기록
-은행명
-계좌번호
+- RLS 활성화: `post_image_uploads`, `chat_rooms`, `chat_room_members`, `chat_messages`, `dormn_private`의 세 테이블.
+- RLS 비활성화: `users`, `posts`, `participations`, `settlements`.
+- DB 카탈로그에서 `anon`과 `authenticated`는 위 네 핵심 public 테이블과 `post_image_uploads`에 전체 테이블 권한(SELECT/INSERT/UPDATE/DELETE 등)을 갖는다. `dormn_private` 테이블에는 해당 권한이 없다.
 
-2. posts
-공동구매 모집글 정보를 저장한다.
-한 사용자는 여러 개의 공동구매 글을 작성할 수 있다.
-컬럼
-컬럼	타입	제약조건	역할
-id	BIGINT	PRIMARY KEY, 자동 생성	공동구매 글 고유 ID
-author_id	UUID	FK → users.id, NOT NULL	모집자
-product_name	VARCHAR(200)	NOT NULL	상품명
-product_url	TEXT	NULL 가능	상품 판매 페이지 URL
-image_url	TEXT	NULL 가능	상품 이미지 URL
-total_price	INTEGER	NOT NULL, 0보다 큼	전체 상품 가격
-total_quantity	INTEGER	NOT NULL, 0보다 큼	전체 상품 수량
-host_quantity	INTEGER	NOT NULL, 1 이상	모집자가 기본적으로 가져갈 수량
-deadline	TIMESTAMPTZ	NOT NULL	모집 마감 시각
-pickup_location	VARCHAR(200)	NOT NULL	상품 픽업 장소
-shortfall_policy	VARCHAR(30)	NOT NULL	모집 미달 처리 방식
-status	VARCHAR(30)	NOT NULL, DEFAULT RECRUITING	현재 거래 상태
-created_at	TIMESTAMPTZ	NOT NULL, DEFAULT NOW()	글 작성 시각
+따라서 public schema가 Supabase Data API에 노출되어 있으면, 핵심 네 테이블은 RLS 없이 anon/authenticated 직접 접근이 가능한 상태다. 실제 Data API 노출 schema 설정은 이번 카탈로그 조회에서 확인되지 않았다. 배포 전에 Supabase API 노출 설정과 최소 권한/RLS 적용 여부를 운영 담당자가 확인해야 한다. 이 작업에서는 DB 권한이나 RLS 정책을 변경하지 않았다.
 
+## Migration 메모
 
-작성자
-author_id는 글을 작성한 사용자의 users.id를 저장한다.
-예:
-users
-
-id = Auth UUID
-room_number = "717-1"
-
-해당 사용자가 글을 작성했다면:
-posts
-
-id = 10
-author_id = Auth UUID
-product_name = "햇반 24개"
-
-이 된다.
-모집 미달 처리
-shortfall_policy는 두 가지 값을 사용한다.
-KEEP_BY_HOST
-남은 수량을 모집자가 가져간다.
-
-예:
-총 수량: 24개
-
-모집자 기본 수량: 4개
-참여자 모집 수량: 8개
-
-남은 수량: 12개
-
-→ 모집자가 남은 12개를 추가로 가져감
-
-CANCEL_IF_SHORT
-전량 모집되지 않으면 거래를 취소한다.
-
-마감 시점에 전체 수량이 모집되지 않았다면
-해당 공동구매의 상태를 CANCELLED로 변경한다.
-거래 상태
-status는 다음 값을 사용한다.
-RECRUITING
-모집중
-
-↓
-
-CLOSED
-모집마감
-
-↓
-
-ORDERED
-주문완료
-
-↓
-
-ARRIVED
-배송도착
-
-↓
-
-PICKUP
-픽업중
-
-↓
-
-COMPLETED
-거래완료
-
-예외 상태:
-CANCELLED
-거래취소
-
-잘못된 상태 변경은 서버에서 차단한다.
-예:
-RECRUITING
-→ ARRIVED
-
-불가능
-
-3. participations
-사용자가 특정 공동구매에 몇 개 참여했는지 저장한다.
-users와 posts를 연결하는 역할을 한다.
-컬럼
-컬럼	타입	제약조건	역할
-id	BIGINT	PRIMARY KEY, 자동 생성	참여 고유 ID
-post_id	BIGINT	FK → posts.id, NOT NULL	참여한 공동구매
-user_id	UUID	FK → users.id, NOT NULL	참여 사용자
-quantity	INTEGER	NOT NULL, 1 이상	참여 수량
-created_at	TIMESTAMPTZ	NOT NULL, DEFAULT NOW()	참여 시각
-
-
-예시
-사용자
-
-users.id = Participant Auth UUID
-room_number = "709-2"
-
-이 사용자가:
-posts.id = 10
-햇반 24개 공동구매
-
-에 4개 참여한다면:
-participations
-
-id = 1
-post_id = 10
-user_id = Participant Auth UUID
-quantity = 4
-
-가 된다.
-중복 참여
-한 사용자가 같은 공동구매에 참여 레코드를 여러 개 만들지 않도록 한다.
-UNIQUE(post_id, user_id)
-
-예:
-post_id = 10
-user_id = 2
-
-인 데이터가 이미 존재한다면
-같은 조합을 한 번 더 생성할 수 없다.
-수량 변경이 필요하다면 새로운 참여 데이터를 만드는 것이 아니라
-기존 참여 정보의 quantity를 변경하는 방식으로 처리한다.
-참여 시 확인해야 할 내용
-참여 API에서는 다음 내용을 확인한다.
-Post가 존재하는가?
-
-↓
-
-현재 RECRUITING 상태인가?
-
-↓
-
-deadline이 지나지 않았는가?
-
-↓
-
-요청한 수량이 1개 이상인가?
-
-↓
-
-남은 수량이 충분한가?
-
-↓
-
-정상이라면 Participation 생성
-
-동시에 여러 사용자가 참여하는 경우
-수량 초과가 발생하지 않도록 Transaction을 사용한다.
-4. settlements
-공동구매 모집이 끝난 뒤
-각 참여자의 정산 정보를 저장한다.
-하나의 Participation에는 하나의 Settlement만 존재한다.
-모집 상태가 CLOSED가 될 때만 정산을 생성하며,
-CANCELLED 상태에서는 생성하지 않는다.
-모집 마감 시점의 참여 수량으로 금액을 확정하고 이후 자동 재계산하지 않는다.
-컬럼
-컬럼	타입	제약조건	역할
-id	BIGINT	PRIMARY KEY, 자동 생성	정산 고유 ID
-participation_id	BIGINT	FK → participations.id, UNIQUE, NOT NULL	해당 정산의 참여 정보
-amount	INTEGER	NOT NULL, 0 이상	최종 송금 금액
-payment_status	VARCHAR(20)	NOT NULL, DEFAULT UNPAID	송금 상태
-sent_at	TIMESTAMPTZ	NULL 가능	참여자가 송금했다고 표시한 시각
-confirmed_at	TIMESTAMPTZ	NULL 가능	모집자가 입금을 확인한 시각
-created_at	TIMESTAMPTZ	NOT NULL, DEFAULT NOW()	정산 생성 시각
-
-
-정산 금액
-묶음 상품은 기본적으로 참여 수량에 비례하여 계산한다.
-개인 금액
-=
-총 가격 × 개인 수량 // 총 수량
-
-실수 계산이나 반올림을 사용하지 않고 정수 나눗셈으로 내림 처리한다.
-예를 들어 총 가격이 22,900원이고 총 수량이 24개일 때
-4개 참여자의 금액은 22,900 × 4 // 24 = 3,816원이다.
-
-정확히 나누어지지 않아 발생하는 원 단위 차이는
-모집자가 부담하는 방향으로 처리한다.
-모집자 부담액은 총 가격에서 참여자 정산 금액 합계를 뺀 금액으로 계산한다.
-따라서 참여자 정산금액 합계와 모집자 부담액의 합은 항상 총 가격이 된다.
-송금 상태
-payment_status는 다음 세 가지 값을 사용한다.
-UNPAID
-아직 송금하지 않은 상태
-
-SENT
-참여자가 [송금했어요] 버튼을 누른 상태
-
-이때:
-sent_at = 현재 시각
-
-을 기록한다.
-CONFIRMED
-모집자가 실제 계좌를 확인하고
-[입금 확인] 버튼을 누른 상태
-
-이때:
-confirmed_at = 현재 시각
-
-을 기록한다.
-5. 핵심 테이블 관계
-전체 관계는 다음과 같다.
-users
-│
-├── 1 : N ───── posts
-│                │
-│                │
-│                └── 1 : N ───── participations
-│                                   │
-│                                   │
-│                                   └── 1 : 1 ───── settlements
-│
-└── 1 : N ───── participations
-
-쉽게 보면:
-User
-├── 여러 Post 작성 가능
-└── 여러 Post 참여 가능
-
-Post
-├── 작성자 1명
-└── 참여자 여러 명
-
-Participation
-├── User 1명
-├── Post 1개
-└── Settlement 1개
-
-Settlement
-└── Participation 하나의 정산 정보
-
-6. 실제 데이터 관계 예시
-사용자
-users
-
-id = Host Auth UUID
-room_number = "717-1"
-
-id = Participant Auth UUID
-room_number = "709-2"
-
-공동구매
-717-1이 햇반 공동구매를 작성한다.
-posts
-
-id = 10
-author_id = Host Auth UUID
-product_name = "햇반 24개"
-total_price = 22900
-total_quantity = 24
-host_quantity = 4
-status = "RECRUITING"
-
-참여
-709-2가 4개 참여한다.
-participations
-
-id = 20
-post_id = 10
-user_id = Participant Auth UUID
-quantity = 4
-
-정산
-모집이 마감되면 해당 참여자의 정산 정보가 생성된다.
-settlements
-
-id = 30
-participation_id = 20
-amount = 3816
-payment_status = "UNPAID"
-
-전체 연결:
-717-1
-users.id = Host Auth UUID
-
-↓ 작성
-
-햇반 공동구매
-posts.id = 10
-
-↑ 참여
-
-709-2
-users.id = Participant Auth UUID
-
-↓
-
-participations.id = 20
-quantity = 4
-
-↓
-
-settlements.id = 30
-amount = 3816
-UNPAID
-
-7. 계좌정보
-모집자의 은행명과 계좌번호는
-users 테이블에 저장하지 않는다.
-계좌정보는 사용자 프로필에 영구적으로 귀속되는 정보가 아니라
-특정 공동구매 거래에 사용되는 정보로 취급한다.
-기본 방향:
-모집자가 공동구매 건별로 계좌정보 입력
-
-↓
-
-모집 진행 중에는 참여자에게 공개하지 않음
-
-↓
-
-모집 마감 후 해당 공동구매 참여자에게만 공개
-
-↓
-
-거래 종료 후 삭제 가능
-
-현재는 다음 private 테이블에 계좌정보를 저장한다.
-`dormn_private.user_settlement_accounts`
-`dormn_private.post_settlement_accounts`
-8. 비로그인 사용자
-비로그인 사용자는 users 테이블에 저장하지 않는다.
-비로그인 상태에서도 다음 기능은 사용할 수 있다.
-공동구매 목록 조회
-공동구매 상세 조회
-
-다음 기능은 수경재 인증까지 완료한 사용자만 사용할 수 있다.
-공동구매 작성
-공동구매 참여
-채팅
-정산
-
-9. 현재 추가된 테이블과 컬럼
-
-다음 기능은 Migration으로 추가되어 있다.
-
-```text
-post_image_uploads
-user_settlement_accounts
-post_settlement_accounts
-chat_rooms
-chat_room_members
-chat_messages
-location_verifications
-participations.pickup_completed_at
-```
-
-알림 전용 `notifications` 테이블 생성 여부,
-알림 전용 API, 읽음 처리, 배지 UI, 재접속 동기화 방식은 아직 확정하지 않았다.
-FCM과 Supabase Realtime은 사용하지 않는다.
-
-10. 현재 핵심 구조
-users
-│
-├── posts
-│     │
-│     └── participations
-│             │
-│             └── settlements
-│
-└── participations
-
-현재 개발에서는 핵심 네 테이블과 Migration으로 추가된 기능을 기준으로
-공동구매 작성
-↓
-공동구매 조회
-↓
-공동구매 참여
-↓
-모집 마감
-↓
-정산
-↓
-주문 / 도착 / 픽업 / 거래 완료
-
-흐름을 구현한다.
+`db/migrations/001_reset_dev_to_auth_uuid.sql`은 기존 데이터를 확인한 뒤 public 핵심 테이블을 DROP/재생성하는 개발 DB 전용 파괴적 초기화 파일이다. 운영 DB나 공유 DB에 적용하면 안 된다. 이 파일을 포함한 기존 migration은 이번 작업에서 수정하거나 실행하지 않았다. `schema.sql`과 migration 전체를 함께 재적용하는 절차도 검증하지 않았다.

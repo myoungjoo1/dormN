@@ -504,7 +504,7 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
   String _finalVerificationErrorMessage(ApiException error) {
     switch (error.code) {
       case 'ROOM_NUMBER_REQUIRED':
-        return '호실 번호를 먼저 등록해 주세요. GPS 인증만으로 최종 인증할 수 없습니다.';
+        return '기숙사 인증 조건을 완료하지 못했습니다. 서버 상태를 확인한 뒤 다시 시도해 주세요.';
       case 'GPS_VERIFICATION_REQUIRED':
         return 'GPS 체류 인증을 완료한 뒤 최종 기숙사 인증을 진행해 주세요.';
       case 'DORM_VERIFICATION_UNAVAILABLE':
@@ -643,8 +643,8 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
             const SizedBox(height: 12),
             Text(
               _dormVerified == true
-                  ? 'GPS 체류 인증과 호실 조건을 확인하여 최종 기숙사 인증이 완료되었습니다.'
-                  : 'GPS 체류 인증이 완료되었습니다. 최종 기숙사 인증을 위해 호실 등록을 진행해 주세요.',
+                  ? 'GPS 체류 인증을 확인하여 기숙사 인증이 완료되었습니다.'
+                  : 'GPS 체류 인증이 완료되었습니다. 서버에서 최종 인증 상태를 확인하고 있습니다.',
               style: const TextStyle(
                 color: Color(0xFF1D9B55),
                 fontSize: 13,
@@ -696,8 +696,7 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
             SizedBox(width: 10),
             Expanded(
               child: Text(
-                '최종 기숙사 인증이 완료되었습니다. 호실 번호와 GPS 체류 조건을 '
-                '서버에서 확인했습니다.',
+                'GPS 체류 조건을 서버에서 확인하여 기숙사 인증이 완료되었습니다.',
                 style: TextStyle(
                   color: Color(0xFF1D9B55),
                   fontSize: 13,
@@ -750,6 +749,19 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
     }
 
     if (_verificationStatus?.isCompleted == true) {
+      if (_dormVerified == true) {
+        return SizedBox(
+          width: double.infinity,
+          child: FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: _blue,
+              padding: const EdgeInsets.symmetric(vertical: 13),
+            ),
+            child: const Text('참여로 돌아가기'),
+          ),
+        );
+      }
       return const SizedBox(
         width: double.infinity,
         child: OutlinedButton(onPressed: null, child: Text('GPS 체류 인증 완료')),
