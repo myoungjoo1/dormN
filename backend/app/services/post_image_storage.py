@@ -5,7 +5,7 @@ import warnings
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import PurePosixPath
-from typing import BinaryIO
+from typing import BinaryIO, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -221,11 +221,14 @@ def _insert_upload_record(
     return row
 
 
-def _load_storage_config() -> StorageConfig:
-    supabase_url = os.getenv("SUPABASE_URL")
-    secret_key = os.getenv("SUPABASE_SECRET_KEY")
-    bucket = os.getenv("SUPABASE_STORAGE_BUCKET", DEFAULT_STORAGE_BUCKET)
-    ttl_value = os.getenv(
+def _load_storage_config(
+    environment: Mapping[str, str] | None = None,
+) -> StorageConfig:
+    values = os.environ if environment is None else environment
+    supabase_url = values.get("SUPABASE_URL")
+    secret_key = values.get("SUPABASE_SECRET_KEY")
+    bucket = values.get("SUPABASE_STORAGE_BUCKET", DEFAULT_STORAGE_BUCKET)
+    ttl_value = values.get(
         "DORMN_POST_IMAGE_UPLOAD_TTL_HOURS",
         str(DEFAULT_UPLOAD_TTL_HOURS),
     )
@@ -245,6 +248,12 @@ def _load_storage_config() -> StorageConfig:
         bucket=bucket,
         ttl_hours=ttl_hours,
     )
+
+
+def validate_storage_configuration(
+    environment: Mapping[str, str] | None = None,
+) -> None:
+    _load_storage_config(environment)
 
 
 def _storage_object_url(config: StorageConfig, storage_path: str) -> str:

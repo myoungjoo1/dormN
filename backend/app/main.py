@@ -1,11 +1,13 @@
 import asyncio
 import logging
+from collections.abc import Mapping
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.configuration import get_environment_mode, validate_startup_environment
 from app.api import (
     ApiResponse,
     COMMON_ERROR_RESPONSES,
@@ -51,6 +53,7 @@ async def recruitment_scheduler():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_startup_environment()
     scheduler_task = asyncio.create_task(recruitment_scheduler())
     try:
         yield
@@ -60,24 +63,9 @@ async def lifespan(app: FastAPI):
             await scheduler_task
 
 
-app = FastAPI(lifespan=lifespan, responses=COMMON_ERROR_RESPONSES)
-app.add_exception_handler(StarletteHTTPException, http_exception_handler)
-app.add_exception_handler(RequestValidationError, validation_exception_handler)
-app.add_exception_handler(Exception, unhandled_exception_handler)
-app.include_router(posts_router)
-app.include_router(pickups_router)
-app.include_router(post_images_router)
-app.include_router(products_router)
-app.include_router(participations_router)
-app.include_router(chat_router)
-app.include_router(settlements_router)
-app.include_router(users_router)
-
-@app.get("/hello", response_model=ApiResponse[dict[str, str]])
 def hello():
     return {"data": {"message": "DormN"}}
 
-@app.get("/db-test", response_model=ApiResponse[dict[str, str | int]])
 def db_test():
     result = test_connection()
 
@@ -87,3 +75,43 @@ def db_test():
             "result": result[0],
         }
     }
+
+
+def create_app(environment: Mapping[str, str] | None = None) -> FastAPI:
+    environment_mode = get_environment_mode(environment)
+    production = environment_mode == "production"
+    app = FastAPI(
+        lifespan=lifespan,
+        responses=COMMON_ERROR_RESPONSES,
+        docs_url=None if production else "/docs",
+        redoc_url=None if production else "/redoc",
+        openapi_url=None if production else "/openapi.json",
+    )
+    app.add_exception_handler(StarletteHTTPException, http_exception_handler)
+    app.add_exception_handler(RequestValidationError, validation_exception_handler)
+    app.add_exception_handler(Exception, unhandled_exception_handler)
+    app.include_router(posts_router)
+    app.include_router(pickups_router)
+    app.include_router(post_images_router)
+    app.include_router(products_router)
+    app.include_router(participations_router)
+    app.include_router(chat_router)
+    app.include_router(settlements_router)
+    app.include_router(users_router)
+    app.add_api_route(
+        "/hello",
+        hello,
+        methods=["GET"],
+        response_model=ApiResponse[dict[str, str]],
+    )
+    if not production:
+        app.add_api_route(
+            "/db-test",
+            db_test,
+            methods=["GET"],
+            response_model=ApiResponse[dict[str, str | int]],
+        )
+    return app
+
+
+app = create_app()

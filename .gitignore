@@ -10,7 +10,10 @@ backend/.venv/
 
 # Environment variables
 .env
+.env.*
 *.env
+*.env.*
+!.env.example
 
 # Database backups
 db/backups/

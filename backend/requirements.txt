@@ -1,7 +1,8 @@
-fastapi
-uvicorn[standard]
-psycopg[binary]
-python-dotenv
-pydantic
-python-multipart
-Pillow
+fastapi==0.142.2
+starlette==1.7.0
+uvicorn[standard]==0.54.0
+psycopg[binary]==3.3.6
+python-dotenv==1.2.4
+pydantic==2.13.5
+python-multipart==0.0.33
+Pillow==13.0.0
