@@ -103,10 +103,15 @@ def room_row(room_type="GROUP", post_id=10, product_name="햇반 24개"):
     }
 
 
-def accessible_room(post_status="RECRUITING", group_access=True, dm_access=False):
+def accessible_room(
+    post_status="RECRUITING",
+    group_access=True,
+    dm_access=False,
+    room_type="GROUP",
+):
     return {
         "id": 100,
-        "room_type": "GROUP",
+        "room_type": room_type,
         "post_id": 10,
         "post_status": post_status,
         "group_access": group_access,
@@ -255,14 +260,50 @@ class ChatRoomTest(unittest.TestCase):
             ("삭제된 메시지입니다.", 100, None, None, 50),
         )
 
-    def test_sender_can_soft_delete_recent_message_in_read_only_room(self):
+    def test_completed_and_cancelled_group_rooms_reject_message_deletion(self):
+        for post_status in ("COMPLETED", "CANCELLED"):
+            with self.subTest(post_status=post_status):
+                connection = FakeConnection(
+                    fetchone_rows=[
+                        verified_user(),
+                        accessible_room(post_status),
+                    ]
+                )
+                background_tasks = BackgroundTasks()
+
+                with patch(
+                    "app.routers.chat.get_connection",
+                    return_value=connection,
+                ):
+                    with self.assertRaises(HTTPException) as context:
+                        delete_chat_message(
+                            100,
+                            99,
+                            background_tasks,
+                            CURRENT_USER_ID,
+                        )
+
+                self.assertEqual(context.exception.status_code, 409)
+                self.assertEqual(context.exception.code, "CHAT_ROOM_READ_ONLY")
+                self.assertEqual(background_tasks.tasks, [])
+                self.assertFalse(
+                    any(
+                        "UPDATE public.chat_messages" in query
+                        for query, _ in connection.cursor_instance.calls
+                    )
+                )
+
+    def test_sender_can_soft_delete_recent_message_in_direct_room(self):
         now = datetime.now(timezone.utc)
-        updated = {"deleted_at": now}
+        updated = message_row(created_at=now, deleted_at=now)
         connection = FakeConnection(
             fetchone_rows=[
                 verified_user(),
-                accessible_room("COMPLETED"),
-                message_row(created_at=now),
+                accessible_room(
+                    post_status=None,
+                    dm_access=True,
+                    room_type="DM",
+                ),
                 updated,
             ]
         )
@@ -291,6 +332,7 @@ class ChatRoomTest(unittest.TestCase):
             fetchone_rows=[
                 verified_user(),
                 accessible_room(),
+                None,
                 message_row(sender_id=TARGET_USER_ID),
             ]
         )
@@ -312,6 +354,7 @@ class ChatRoomTest(unittest.TestCase):
             fetchone_rows=[
                 verified_user(),
                 accessible_room(),
+                None,
                 message_row(sender_id=None, message_type="SYSTEM"),
             ]
         )
@@ -333,6 +376,7 @@ class ChatRoomTest(unittest.TestCase):
             fetchone_rows=[
                 verified_user(),
                 accessible_room(),
+                None,
                 message_row(),
             ]
         )
@@ -355,6 +399,7 @@ class ChatRoomTest(unittest.TestCase):
             fetchone_rows=[
                 verified_user(),
                 accessible_room(),
+                None,
                 message_row(created_at=now, deleted_at=now),
             ]
         )
@@ -370,7 +415,7 @@ class ChatRoomTest(unittest.TestCase):
 
         self.assertEqual(result["data"].body, "삭제된 메시지입니다.")
         self.assertEqual(background_tasks.tasks, [])
-        self.assertFalse(
+        self.assertTrue(
             any(
                 "UPDATE public.chat_messages" in query
                 for query, _ in connection.cursor_instance.calls
