@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show debugPrint, kDebugMode;
 import 'package:http/http.dart' as http;
 
 import '../../models/chat_message.dart';
@@ -13,7 +14,6 @@ import '../../models/product_preview.dart';
 import '../../models/settlement.dart';
 import '../../models/user_search_result.dart';
 import '../../models/user_profile.dart';
-import '../../models/location_verification.dart';
 import 'api_exception.dart';
 
 const apiBaseUrl = String.fromEnvironment(
@@ -27,32 +27,43 @@ class DormNApi {
   Future<UserProfile> getMyProfile(
     String accessToken, {
     Duration? timeout,
+    bool debugLog = false,
   }) async {
-    final data = await get(
+    final data = await _request(
+      'GET',
       '/users/me',
       headers: {'Authorization': 'Bearer $accessToken'},
       timeout: timeout,
+      debugLog: debugLog,
     );
     return UserProfile.fromJson(Map<String, dynamic>.from(data as Map));
   }
 
-  Future<UserProfile> completeDormVerification(String accessToken) async {
-    final data = await post(
-      '/users/me/dorm-verification',
+  Future<UserProfile> updateMyProfile({
+    required String roomNumber,
+    required String accessToken,
+  }) async {
+    final normalizedRoomNumber = roomNumber.trim();
+    if (!RegExp(r'^[0-9]{3,4}-[1-9][0-9]*$').hasMatch(normalizedRoomNumber)) {
+      throw const ApiException(
+        422,
+        'INVALID_ROOM_NUMBER',
+        '호실 번호 형식을 확인해주세요. 예: 717-2',
+      );
+    }
+
+    final data = await patch(
+      '/users/me',
       headers: {'Authorization': 'Bearer $accessToken'},
-      timeout: const Duration(seconds: 15),
+      body: {'room_number': normalizedRoomNumber},
     );
     if (data is! Map) {
-      throw const ApiException(
-        0,
-        'INVALID_RESPONSE',
-        '최종 기숙사 인증 응답이 올바르지 않습니다.',
-      );
+      throw const ApiException(0, 'INVALID_RESPONSE', '호실 등록 응답이 올바르지 않습니다.');
     }
     return UserProfile.fromJson(Map<String, dynamic>.from(data));
   }
 
-  Future<LocationVerificationStatus> submitLocationCheck({
+  Future<UserProfile> submitLocationCheck({
     required double latitude,
     required double longitude,
     required double accuracyMeters,
@@ -71,25 +82,7 @@ class DormNApi {
     if (data is! Map) {
       throw const ApiException(0, 'INVALID_RESPONSE', 'GPS 인증 응답이 올바르지 않습니다.');
     }
-    return LocationVerificationStatus.fromJson(Map<String, dynamic>.from(data));
-  }
-
-  Future<LocationVerificationStatus> getLocationVerificationStatus({
-    required String accessToken,
-  }) async {
-    final data = await get(
-      '/users/me/location-verification',
-      headers: {'Authorization': 'Bearer $accessToken'},
-      timeout: const Duration(seconds: 15),
-    );
-    if (data is! Map) {
-      throw const ApiException(
-        0,
-        'INVALID_RESPONSE',
-        'GPS 인증 상태 응답이 올바르지 않습니다.',
-      );
-    }
-    return LocationVerificationStatus.fromJson(Map<String, dynamic>.from(data));
+    return UserProfile.fromJson(Map<String, dynamic>.from(data));
   }
 
   Future<List<UserSearchResult>> searchUsersByRoomNumber({
@@ -307,9 +300,19 @@ class DormNApi {
     required int postId,
     required String accessToken,
   }) async {
-    final data = await get(
-      '/posts/$postId/participation/me',
+    const method = 'GET';
+    final path = '/posts/$postId/participation/me';
+    if (kDebugMode) {
+      debugPrint(
+        '[ParticipationCheck] getMyParticipation entered postId=$postId',
+      );
+    }
+
+    final data = await _request(
+      method,
+      path,
       headers: {'Authorization': 'Bearer $accessToken'},
+      debugLog: true,
     );
     if (data is! Map) {
       throw const ApiException(0, 'INVALID_RESPONSE', '참여 여부 응답이 올바르지 않습니다.');
@@ -602,8 +605,14 @@ class DormNApi {
     Map<String, String>? headers,
     Object? body,
     Duration? timeout,
+    bool debugLog = false,
   }) async {
-    final request = http.Request(method, Uri.parse('$apiBaseUrl$path'))
+    final uri = Uri.parse('$apiBaseUrl$path');
+    if (debugLog && kDebugMode) {
+      debugPrint('[DormNApi] -> $method $uri');
+    }
+
+    final request = http.Request(method, uri)
       ..headers.addAll({
         'Accept': 'application/json',
         'Content-Type': 'application/json',
@@ -619,11 +628,25 @@ class DormNApi {
           ? request.send()
           : request.send().timeout(timeout)),
     );
-    return _parseResponse(response);
+    return _parseResponse(
+      response,
+      method: debugLog ? method : null,
+      uri: debugLog ? uri : null,
+    );
   }
 
-  dynamic _parseResponse(http.Response response) {
+  dynamic _parseResponse(http.Response response, {String? method, Uri? uri}) {
+    if (kDebugMode && method != null && uri != null) {
+      debugPrint('[DormNApi] <- $method $uri status=${response.statusCode}');
+    }
     final body = _decodeBody(response);
+    if (kDebugMode && method != null && uri != null) {
+      final error = body is Map ? body['error'] : null;
+      final errorCode = error is Map ? error['code'] : null;
+      if (errorCode != null) {
+        debugPrint('[DormNApi] error.code=$errorCode');
+      }
+    }
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final error = body is Map ? body['error'] : null;

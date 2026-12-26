@@ -6,23 +6,31 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/api/api_exception.dart';
 import '../../core/api/dormn_api.dart';
 import '../../models/user_profile.dart';
+import '../auth/login_page.dart';
 import '../chat/chat_room_list_page.dart';
 import 'dorm_verification_page.dart';
+import '../onboarding/room_registration_page.dart';
 import 'purchase_history_page.dart';
 import 'settlement_account_page.dart';
 
 const _blue = Color(0xFF3156D9);
 const _pageBackground = Color(0xFFF7F8FC);
 
+typedef MypageIdentity = ({String userId, String accessToken});
+typedef MypageIdentityProvider = MypageIdentity? Function();
+
 class MypagePage extends StatefulWidget {
-  const MypagePage({super.key});
+  const MypagePage({this.api, this.identityProvider, super.key});
+
+  final DormNApi? api;
+  final MypageIdentityProvider? identityProvider;
 
   @override
   State<MypagePage> createState() => _MypagePageState();
 }
 
 class _MypagePageState extends State<MypagePage> {
-  final _api = const DormNApi();
+  DormNApi get _api => widget.api ?? const DormNApi();
   UserProfile? _profile;
   String? _provider;
   String? _error;
@@ -39,6 +47,7 @@ class _MypagePageState extends State<MypagePage> {
   }
 
   void _listenToAuthState() {
+    if (widget.identityProvider != null) return;
     try {
       _authSubscription = Supabase.instance.client.auth.onAuthStateChange
           .listen((state) {
@@ -74,10 +83,8 @@ class _MypagePageState extends State<MypagePage> {
       });
     }
 
-    final auth = _currentAuth();
-    final session = auth?.auth.currentSession;
-    final userId = session?.user.id;
-    if (session == null) {
+    final identity = _currentIdentity();
+    if (identity == null) {
       if (!mounted || requestVersion != _profileRequestVersion) return;
       setState(() {
         _isLoading = false;
@@ -87,15 +94,15 @@ class _MypagePageState extends State<MypagePage> {
     }
 
     try {
-      final profile = await _api.getMyProfile(session.accessToken);
+      final profile = await _api.getMyProfile(identity.accessToken);
       if (!mounted ||
           requestVersion != _profileRequestVersion ||
-          _currentAuth()?.auth.currentUser?.id != userId) {
+          _currentIdentity()?.userId != identity.userId) {
         return;
       }
       setState(() {
         _profile = profile;
-        _provider = _providerLabel(auth?.auth.currentUser);
+        _provider = _providerLabel(_currentAuth()?.auth.currentUser);
         _isLoading = false;
       });
     } on ApiException catch (error) {
@@ -120,6 +127,16 @@ class _MypagePageState extends State<MypagePage> {
       return null;
     }
   }
+
+  MypageIdentity? _currentIdentity() {
+    final provider = widget.identityProvider;
+    if (provider != null) return provider();
+    final session = _currentAuth()?.auth.currentSession;
+    if (session == null || session.accessToken.isEmpty) return null;
+    return (userId: session.user.id, accessToken: session.accessToken);
+  }
+
+  String? _currentAccessToken() => _currentIdentity()?.accessToken;
 
   String _providerLabel(User? user) {
     final provider = user?.appMetadata['provider'];
@@ -169,14 +186,61 @@ class _MypagePageState extends State<MypagePage> {
   }
 
   Future<void> _openHistory(PurchaseHistoryTab tab) async {
+    final session = _currentAuth()?.auth.currentSession;
+    if (session == null || session.accessToken.isEmpty) {
+      final signedIn = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => const LoginPage(returnAfterSignIn: true),
+        ),
+      );
+      if (!mounted ||
+          signedIn != true ||
+          _currentAuth()?.auth.currentSession == null) {
+        return;
+      }
+    }
     await Navigator.of(context).push<void>(
       MaterialPageRoute(builder: (_) => PurchaseHistoryPage(initialTab: tab)),
     );
   }
 
   Future<void> _openDormVerification() async {
+    final profile = _profile;
+    if (profile?.roomNumber?.trim().isNotEmpty != true) {
+      await _openRoomRegistration();
+      return;
+    }
     await Navigator.of(context).push<void>(
-      MaterialPageRoute(builder: (_) => const DormVerificationPage()),
+      MaterialPageRoute(
+        builder: (_) => DormVerificationPage(
+          api: _api,
+          accessTokenProvider: _currentAccessToken,
+        ),
+      ),
+    );
+    if (mounted) await _loadProfile();
+  }
+
+  Future<void> _openRoomRegistration() async {
+    final profile = await Navigator.of(context).push<UserProfile>(
+      MaterialPageRoute(
+        builder: (_) => RoomRegistrationPage(
+          api: _api,
+          accessTokenProvider: _currentAccessToken,
+        ),
+      ),
+    );
+    if (!mounted || profile == null) return;
+    setState(() => _profile = profile);
+    await _loadProfile();
+    if (!mounted || _profile?.dormVerified == true) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => DormVerificationPage(
+          api: _api,
+          accessTokenProvider: _currentAccessToken,
+        ),
+      ),
     );
     if (mounted) await _loadProfile();
   }
@@ -330,6 +394,15 @@ class _MypagePageState extends State<MypagePage> {
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
         children: [
           _ProfileCard(profile: profile, provider: _provider ?? '로그인 계정'),
+          if (profile.roomNumber?.trim().isNotEmpty != true) ...[
+            const SizedBox(height: 10),
+            _MenuCard(
+              icon: Icons.apartment_rounded,
+              title: '호실 등록',
+              subtitle: '기숙사 GPS 인증 전에 호실을 등록해주세요',
+              onTap: _openRoomRegistration,
+            ),
+          ],
           const SizedBox(height: 16),
           const _SectionTitle(title: '나의 공동구매'),
           const SizedBox(height: 8),
@@ -365,7 +438,11 @@ class _MypagePageState extends State<MypagePage> {
           _MenuCard(
             icon: Icons.verified_user_outlined,
             title: '기숙사 인증 관리',
-            subtitle: profile.dormVerified ? '기숙사 인증 완료' : '기숙사 인증이 필요해요',
+            subtitle: profile.roomNumber?.trim().isNotEmpty != true
+                ? '호실 등록이 필요해요'
+                : profile.dormVerified
+                ? '기숙사 인증 완료'
+                : '기숙사 인증이 필요해요',
             onTap: _openDormVerification,
           ),
           const SizedBox(height: 10),
@@ -401,7 +478,8 @@ class _ProfileCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final verified = profile.dormVerified;
+    final roomRegistered = profile.roomNumber?.trim().isNotEmpty == true;
+    final verified = roomRegistered && profile.dormVerified;
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
@@ -453,7 +531,11 @@ class _ProfileCard extends StatelessWidget {
                     ),
                     const SizedBox(width: 5),
                     Text(
-                      verified ? '기숙사 인증 완료' : '기숙사 인증 필요',
+                      verified
+                          ? '기숙사 인증 완료'
+                          : roomRegistered
+                          ? '기숙사 인증 필요'
+                          : '호실 등록 필요',
                       style: TextStyle(
                         color: verified
                             ? const Color(0xFF1D9B55)

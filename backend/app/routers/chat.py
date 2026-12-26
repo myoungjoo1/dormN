@@ -79,6 +79,12 @@ def _require_verified_user(cursor, user_id: UUID):
 
     if user is None:
         raise ApiException(404, "USER_NOT_FOUND", "User not found")
+    if user["room_number"] is None or not str(user["room_number"]).strip():
+        raise ApiException(
+            403,
+            "ROOM_NUMBER_REQUIRED",
+            "Register a room number before using chat",
+        )
     if not user["dorm_verified"]:
         raise ApiException(
             403,
@@ -496,7 +502,11 @@ def create_direct_chat(
 
             if target_user is None:
                 raise ApiException(404, "USER_NOT_FOUND", "User not found")
-            if not target_user["dorm_verified"]:
+            if (
+                target_user["room_number"] is None
+                or not str(target_user["room_number"]).strip()
+                or not target_user["dorm_verified"]
+            ):
                 raise ApiException(
                     403,
                     "TARGET_DORM_VERIFICATION_REQUIRED",

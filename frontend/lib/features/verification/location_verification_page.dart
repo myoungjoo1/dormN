@@ -6,28 +6,88 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/api/api_exception.dart';
 import '../../core/api/dormn_api.dart';
-import '../../models/location_verification.dart';
+import '../../models/user_profile.dart';
+import '../onboarding/room_registration_page.dart';
 
 const _blue = Color(0xFF3156D9);
 const _pageBackground = Color(0xFFF7F8FC);
-const _maxPositionAge = Duration(minutes: 2);
+
+typedef VerificationIdentity = ({String userId, String accessToken});
+typedef VerificationIdentityProvider = VerificationIdentity? Function();
 
 class LocationMeasurement {
   const LocationMeasurement({
     required this.latitude,
     required this.longitude,
     required this.accuracyMeters,
-    required this.timestamp,
   });
 
   final double latitude;
   final double longitude;
   final double accuracyMeters;
-  final DateTime timestamp;
+}
+
+abstract interface class LocationDevice {
+  Future<bool> isLocationServiceEnabled();
+  Future<LocationPermission> checkPermission();
+  Future<LocationPermission> requestPermission();
+  Future<LocationAccuracyStatus> getAccuracyStatus();
+  Future<LocationMeasurement> getCurrentLocation();
+  Future<bool> openAppSettings();
+  Future<bool> openLocationSettings();
+}
+
+class GeolocatorLocationDevice implements LocationDevice {
+  const GeolocatorLocationDevice();
+
+  @override
+  Future<bool> isLocationServiceEnabled() =>
+      Geolocator.isLocationServiceEnabled();
+
+  @override
+  Future<LocationPermission> checkPermission() => Geolocator.checkPermission();
+
+  @override
+  Future<LocationPermission> requestPermission() =>
+      Geolocator.requestPermission();
+
+  @override
+  Future<LocationAccuracyStatus> getAccuracyStatus() =>
+      Geolocator.getLocationAccuracy();
+
+  @override
+  Future<LocationMeasurement> getCurrentLocation() async {
+    final position = await Geolocator.getCurrentPosition(
+      locationSettings: const LocationSettings(
+        accuracy: LocationAccuracy.high,
+        timeLimit: Duration(seconds: 15),
+      ),
+    );
+    return LocationMeasurement(
+      latitude: position.latitude,
+      longitude: position.longitude,
+      accuracyMeters: position.accuracy,
+    );
+  }
+
+  @override
+  Future<bool> openAppSettings() => Geolocator.openAppSettings();
+
+  @override
+  Future<bool> openLocationSettings() => Geolocator.openLocationSettings();
 }
 
 class LocationVerificationPage extends StatefulWidget {
-  const LocationVerificationPage({super.key});
+  const LocationVerificationPage({
+    super.key,
+    this.api,
+    this.locationDevice,
+    this.identityProvider,
+  });
+
+  final DormNApi? api;
+  final LocationDevice? locationDevice;
+  final VerificationIdentityProvider? identityProvider;
 
   @override
   State<LocationVerificationPage> createState() =>
@@ -36,22 +96,22 @@ class LocationVerificationPage extends StatefulWidget {
 
 class _LocationVerificationPageState extends State<LocationVerificationPage>
     with WidgetsBindingObserver {
-  final _api = const DormNApi();
+  DormNApi get _api => widget.api ?? const DormNApi();
+  LocationDevice get _locationDevice =>
+      widget.locationDevice ?? const GeolocatorLocationDevice();
+
   bool _isStatusLoading = true;
-  bool _isVerificationLoading = true;
+  bool _isProfileLoading = true;
   bool _isMeasuring = false;
   bool? _serviceEnabled;
   LocationPermission _permission = LocationPermission.denied;
   LocationAccuracyStatus? _accuracyStatus;
   LocationMeasurement? _measurement;
-  LocationVerificationStatus? _verificationStatus;
+  UserProfile? _profile;
   String? _error;
-  String? _verificationError;
-  bool _isFinalVerificationLoading = false;
-  bool? _dormVerified;
-  String? _finalVerificationError;
-  int _verificationRequestVersion = 0;
+  String? _profileError;
   String? _activeUserId;
+  int _profileRequestVersion = 0;
   StreamSubscription<AuthState>? _authSubscription;
 
   @override
@@ -60,44 +120,47 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
     WidgetsBinding.instance.addObserver(this);
     _listenToAuthState();
     unawaited(_refreshLocationStatus());
-    unawaited(_loadVerificationStatus());
+    unawaited(_loadProfile());
+  }
+
+  VerificationIdentity? _currentIdentity() {
+    final provider = widget.identityProvider;
+    if (provider != null) return provider();
+    try {
+      final session = Supabase.instance.client.auth.currentSession;
+      if (session == null || session.accessToken.isEmpty) return null;
+      return (userId: session.user.id, accessToken: session.accessToken);
+    } catch (_) {
+      return null;
+    }
   }
 
   void _listenToAuthState() {
+    if (widget.identityProvider != null) return;
     try {
       _authSubscription = Supabase.instance.client.auth.onAuthStateChange
           .listen((state) {
             if (!mounted) return;
             final session = state.session;
             if (session == null) {
-              _verificationRequestVersion += 1;
+              _profileRequestVersion += 1;
               _activeUserId = null;
               setState(() {
-                _verificationStatus = null;
-                _dormVerified = null;
+                _profile = null;
+                _profileError = '로그인이 필요합니다. 다시 로그인해 주세요.';
+                _isProfileLoading = false;
                 _measurement = null;
-                _verificationError = '로그인이 필요합니다. 다시 로그인해 주세요.';
-                _finalVerificationError = null;
-                _isVerificationLoading = false;
-                _isFinalVerificationLoading = false;
               });
               return;
             }
-            if (_activeUserId != null && _activeUserId != session.user.id) {
-              _verificationRequestVersion += 1;
+            if (_activeUserId != session.user.id) {
+              _profileRequestVersion += 1;
               _activeUserId = session.user.id;
-              setState(() {
-                _verificationStatus = null;
-                _dormVerified = null;
-                _measurement = null;
-                _verificationError = null;
-                _finalVerificationError = null;
-              });
-              unawaited(_loadVerificationStatus());
+              unawaited(_loadProfile());
             }
           });
     } catch (_) {
-      // AuthGate remains the source of truth when the auth stream is unavailable.
+      // The app's AuthGate remains the source of truth if auth is unavailable.
     }
   }
 
@@ -115,23 +178,19 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
     super.dispose();
   }
 
-  bool _hasPermission(LocationPermission permission) {
-    return permission == LocationPermission.whileInUse ||
-        permission == LocationPermission.always;
-  }
+  bool _hasPermission(LocationPermission permission) =>
+      permission == LocationPermission.whileInUse ||
+      permission == LocationPermission.always;
 
   Future<void> _refreshLocationStatus() async {
     if (!mounted) return;
     setState(() => _isStatusLoading = true);
-
     try {
-      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      final permission = await Geolocator.checkPermission();
-      LocationAccuracyStatus? accuracyStatus;
-      if (_hasPermission(permission)) {
-        accuracyStatus = await Geolocator.getLocationAccuracy();
-      }
-
+      final serviceEnabled = await _locationDevice.isLocationServiceEnabled();
+      final permission = await _locationDevice.checkPermission();
+      final accuracyStatus = _hasPermission(permission)
+          ? await _locationDevice.getAccuracyStatus()
+          : null;
       if (!mounted) return;
       setState(() {
         _serviceEnabled = serviceEnabled;
@@ -148,146 +207,58 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
     }
   }
 
-  Session? _currentSession() {
-    try {
-      return Supabase.instance.client.auth.currentSession;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<void> _refreshAll() async {
-    await Future.wait([_refreshLocationStatus(), _loadVerificationStatus()]);
-  }
-
-  Future<void> _loadVerificationStatus() async {
-    final requestVersion = ++_verificationRequestVersion;
-    final session = _currentSession();
-    final userId = session?.user.id;
-    _activeUserId = userId;
-
+  Future<void> _loadProfile() async {
+    final requestVersion = ++_profileRequestVersion;
+    final identity = _currentIdentity();
+    _activeUserId = identity?.userId;
     if (!mounted) return;
     setState(() {
-      _isVerificationLoading = true;
-      _verificationError = null;
-      _verificationStatus = null;
-      _isFinalVerificationLoading = false;
-      _dormVerified = null;
-      _finalVerificationError = null;
+      _isProfileLoading = true;
+      _profileError = null;
+      _profile = null;
     });
 
-    if (session == null || session.accessToken.isEmpty) {
-      if (!mounted || requestVersion != _verificationRequestVersion) return;
+    if (identity == null) {
       setState(() {
-        _isVerificationLoading = false;
-        _verificationError = '로그인이 필요합니다. 다시 로그인해 주세요.';
+        _isProfileLoading = false;
+        _profileError = '로그인이 필요합니다. 다시 로그인해 주세요.';
       });
       return;
     }
 
     try {
-      final status = await _api.getLocationVerificationStatus(
-        accessToken: session.accessToken,
-      );
+      final profile = await _api.getMyProfile(identity.accessToken);
       if (!mounted ||
-          requestVersion != _verificationRequestVersion ||
-          _currentSession()?.user.id != userId) {
+          requestVersion != _profileRequestVersion ||
+          _currentIdentity()?.userId != identity.userId) {
         return;
       }
       setState(() {
-        _verificationStatus = status;
-        _isVerificationLoading = false;
-      });
-      if (status.isCompleted) {
-        unawaited(
-          _completeFinalVerification(
-            accessToken: session.accessToken,
-            userId: userId!,
-            requestVersion: requestVersion,
-          ),
-        );
-      }
-    } on ApiException catch (error) {
-      if (!mounted || requestVersion != _verificationRequestVersion) return;
-      setState(() {
-        _isVerificationLoading = false;
-        _verificationError = _serverErrorMessage(error);
-      });
-    } catch (_) {
-      if (!mounted || requestVersion != _verificationRequestVersion) return;
-      setState(() {
-        _isVerificationLoading = false;
-        _verificationError = 'GPS 인증 상태를 불러오지 못했습니다. 다시 시도해 주세요.';
-      });
-    }
-  }
-
-  Future<void> _completeFinalVerification({
-    required String accessToken,
-    required String userId,
-    required int requestVersion,
-  }) async {
-    if (!mounted || requestVersion != _verificationRequestVersion) return;
-    setState(() {
-      _isFinalVerificationLoading = true;
-      _finalVerificationError = null;
-    });
-
-    try {
-      await _api.completeDormVerification(accessToken);
-      final profile = await _api.getMyProfile(
-        accessToken,
-        timeout: const Duration(seconds: 15),
-      );
-      if (!mounted ||
-          requestVersion != _verificationRequestVersion ||
-          _currentSession()?.user.id != userId) {
-        return;
-      }
-      setState(() {
-        _isFinalVerificationLoading = false;
-        _dormVerified = profile.dormVerified;
-        _finalVerificationError = profile.dormVerified
-            ? null
-            : '최종 기숙사 인증 상태를 확인하지 못했습니다.';
+        _profile = profile;
+        _isProfileLoading = false;
       });
     } on ApiException catch (error) {
-      if (!mounted || requestVersion != _verificationRequestVersion) return;
+      if (!mounted || requestVersion != _profileRequestVersion) return;
       setState(() {
-        _isFinalVerificationLoading = false;
-        _finalVerificationError = _finalVerificationErrorMessage(error);
-      });
-    } on TimeoutException {
-      if (!mounted || requestVersion != _verificationRequestVersion) return;
-      setState(() {
-        _isFinalVerificationLoading = false;
-        _finalVerificationError = '최종 인증 결과를 확인하지 못했습니다. 인증 완료로 표시하지 않았습니다.';
+        _isProfileLoading = false;
+        _profileError = _serverErrorMessage(error);
       });
     } catch (_) {
-      if (!mounted || requestVersion != _verificationRequestVersion) return;
+      if (!mounted || requestVersion != _profileRequestVersion) return;
       setState(() {
-        _isFinalVerificationLoading = false;
-        _finalVerificationError = '최종 기숙사 인증 결과를 확인하지 못했습니다. 다시 시도해 주세요.';
+        _isProfileLoading = false;
+        _profileError = '사용자 인증 상태를 확인하지 못했습니다. 다시 시도해 주세요.';
       });
     }
-  }
-
-  Future<void> _retryFinalVerification() async {
-    final session = _currentSession();
-    final status = _verificationStatus;
-    if (session == null || status == null || !status.isCompleted) return;
-
-    final requestVersion = ++_verificationRequestVersion;
-    await _completeFinalVerification(
-      accessToken: session.accessToken,
-      userId: session.user.id,
-      requestVersion: requestVersion,
-    );
   }
 
   Future<void> _measureLocation() async {
-    if (_isMeasuring || _verificationStatus?.isCompleted == true) return;
-
+    if (_isMeasuring) return;
+    if (_profile?.roomNumber?.trim().isNotEmpty != true) {
+      _showError('GPS 인증 전에 호실을 먼저 등록해 주세요.');
+      return;
+    }
+    if (_profile?.dormVerified == true) return;
     setState(() {
       _isMeasuring = true;
       _error = null;
@@ -295,18 +266,17 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
     });
 
     try {
-      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      final serviceEnabled = await _locationDevice.isLocationServiceEnabled();
       if (!serviceEnabled) {
         _updateLocationState(serviceEnabled: false);
         _showError('기기의 위치 서비스를 켜고 다시 시도해 주세요.');
         return;
       }
 
-      var permission = await Geolocator.checkPermission();
+      var permission = await _locationDevice.checkPermission();
       if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
+        permission = await _locationDevice.requestPermission();
       }
-
       if (permission == LocationPermission.deniedForever) {
         _updateLocationState(serviceEnabled: true, permission: permission);
         _showError('위치 권한이 영구적으로 거부되었습니다. 앱 설정에서 허용해 주세요.');
@@ -318,44 +288,41 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
         return;
       }
 
-      final accuracyStatus = await Geolocator.getLocationAccuracy();
+      final accuracyStatus = await _locationDevice.getAccuracyStatus();
       _updateLocationState(
         serviceEnabled: true,
         permission: permission,
         accuracyStatus: accuracyStatus,
       );
-      if (accuracyStatus == LocationAccuracyStatus.reduced) {
-        _showError('대략적인 위치 권한입니다. 앱 설정에서 정확한 위치를 허용해 주세요.');
-        return;
-      }
-
-      final position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 15),
-        ),
-      );
-      final timestamp = position.timestamp;
-      final age = DateTime.now().difference(timestamp).abs();
-      if (age > _maxPositionAge) {
-        _showError('측정된 위치가 오래되었습니다. 잠시 후 다시 시도해 주세요.');
-        return;
-      }
-
-      final measurement = LocationMeasurement(
-        latitude: position.latitude,
-        longitude: position.longitude,
-        accuracyMeters: position.accuracy,
-        timestamp: timestamp,
-      );
+      final measurement = await _locationDevice.getCurrentLocation();
       if (!mounted) return;
+      setState(() => _measurement = measurement);
+
+      final identity = _currentIdentity();
+      if (identity == null) {
+        _showError('로그인이 필요합니다. 다시 로그인해 주세요.');
+        return;
+      }
+      final profile = await _api.submitLocationCheck(
+        latitude: measurement.latitude,
+        longitude: measurement.longitude,
+        accuracyMeters: measurement.accuracyMeters,
+        accessToken: identity.accessToken,
+      );
+      if (!mounted || _currentIdentity()?.userId != identity.userId) return;
       setState(() {
-        _measurement = measurement;
-        _error = null;
+        _profile = profile;
+        _profileError = profile.dormVerified
+            ? null
+            : '서버에서 기숙사 인증 완료 상태를 확인하지 못했습니다. 다시 시도해 주세요.';
       });
-      await _submitLocationMeasurement(measurement);
+      if (profile.dormVerified) {
+        Navigator.of(context).pop(true);
+      }
+    } on ApiException catch (error) {
+      _showError(_serverErrorMessage(error));
     } on TimeoutException {
-      _showError('현재 위치를 확인하는 데 시간이 걸리고 있습니다. 다시 시도해 주세요.');
+      _showError('현재 위치 확인 시간이 초과되었습니다. 다시 시도해 주세요.');
     } on LocationServiceDisabledException {
       _updateLocationState(serviceEnabled: false);
       _showError('기기의 위치 서비스를 켜고 다시 시도해 주세요.');
@@ -363,70 +330,6 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
       _showError('현재 위치를 확인하지 못했습니다. 위치 상태를 확인한 뒤 다시 시도해 주세요.');
     } finally {
       if (mounted) setState(() => _isMeasuring = false);
-    }
-  }
-
-  Future<void> _submitLocationMeasurement(
-    LocationMeasurement measurement,
-  ) async {
-    final session = _currentSession();
-    final userId = session?.user.id;
-    if (session == null || session.accessToken.isEmpty) {
-      _showError('로그인이 필요합니다. 다시 로그인해 주세요.');
-      return;
-    }
-
-    final requestVersion = ++_verificationRequestVersion;
-    if (mounted) {
-      setState(() => _verificationError = null);
-    }
-
-    try {
-      await _api.submitLocationCheck(
-        latitude: measurement.latitude,
-        longitude: measurement.longitude,
-        accuracyMeters: measurement.accuracyMeters,
-        accessToken: session.accessToken,
-      );
-      final status = await _api.getLocationVerificationStatus(
-        accessToken: session.accessToken,
-      );
-      if (!mounted ||
-          requestVersion != _verificationRequestVersion ||
-          _currentSession()?.user.id != userId) {
-        return;
-      }
-      setState(() {
-        _verificationStatus = status;
-        _verificationError = null;
-      });
-      if (status.isCompleted) {
-        unawaited(
-          _completeFinalVerification(
-            accessToken: session.accessToken,
-            userId: userId!,
-            requestVersion: requestVersion,
-          ),
-        );
-      }
-    } on ApiException catch (error) {
-      if (!mounted || requestVersion != _verificationRequestVersion) return;
-      setState(() => _verificationError = _serverErrorMessage(error));
-      if (error.code == 'LOCATION_CHECK_TOO_SOON') {
-        unawaited(_loadVerificationStatus());
-      }
-    } on TimeoutException {
-      if (mounted && requestVersion == _verificationRequestVersion) {
-        setState(() {
-          _verificationError = '서버 응답 시간이 초과되었습니다. 인증 완료로 처리하지 않았습니다.';
-        });
-      }
-    } catch (_) {
-      if (mounted && requestVersion == _verificationRequestVersion) {
-        setState(() {
-          _verificationError = 'GPS 인증 서버에 연결하지 못했습니다. 다시 시도해 주세요.';
-        });
-      }
     }
   }
 
@@ -445,24 +348,38 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
 
   void _showError(String message) {
     if (!mounted) return;
-    setState(() {
-      _error = message;
-      _measurement = null;
-    });
+    setState(() => _error = message);
   }
 
   Future<void> _openAppSettings() async {
-    final opened = await Geolocator.openAppSettings();
+    final opened = await _locationDevice.openAppSettings();
     if (!opened && mounted) {
       _showError('앱 설정을 열지 못했습니다. 기기 설정에서 위치 권한을 확인해 주세요.');
     }
   }
 
   Future<void> _openLocationSettings() async {
-    final opened = await Geolocator.openLocationSettings();
+    final opened = await _locationDevice.openLocationSettings();
     if (!opened && mounted) {
       _showError('위치 설정을 열지 못했습니다. 기기 설정에서 위치 서비스를 켜 주세요.');
     }
+  }
+
+  Future<void> _openRoomRegistration() async {
+    final profile = await Navigator.of(context).push<UserProfile>(
+      MaterialPageRoute(
+        builder: (_) => RoomRegistrationPage(
+          api: _api,
+          accessTokenProvider: () => _currentIdentity()?.accessToken,
+        ),
+      ),
+    );
+    if (!mounted || profile == null) return;
+    setState(() {
+      _profile = profile;
+      _profileError = null;
+      _error = null;
+    });
   }
 
   String _permissionLabel() {
@@ -489,233 +406,21 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
       case 'LOCATION_VERIFICATION_CONFIGURATION_ERROR':
         return 'GPS 인증 설정이 아직 준비되지 않았습니다.';
       case 'LOCATION_VERIFICATION_TIME_WINDOW_CLOSED':
-        return '현재는 GPS 인증 가능 시간이 아닙니다. 서버 안내 시간을 확인해 주세요.';
+        return '인증 가능 시간이 아닙니다. 한국 시간 00:00~03:00에 다시 시도해 주세요.';
       case 'GPS_ACCURACY_TOO_LOW':
-        return 'GPS 정확도가 서버 기준보다 낮습니다. 정확한 위치에서 다시 시도해 주세요.';
-      case 'LOCATION_CHECK_TOO_SOON':
-        return '다음 위치 확인 가능 시각 전입니다. 잠시 후 다시 시도해 주세요.';
+        return '현재 GPS 정확도가 기준을 충족하지 않습니다. 정확한 위치에서 다시 시도해 주세요.';
+      case 'LOCATION_OUTSIDE_DORM_RADIUS':
+        return '현재 위치가 기숙사 인증 범위 밖입니다. 기숙사 안에서 다시 시도해 주세요.';
+      case 'ROOM_NUMBER_REQUIRED':
+        return '먼저 호실을 등록해 주세요.';
+      case 'USER_PROFILE_NOT_FOUND':
+        return '사용자 프로필을 찾을 수 없습니다. 다시 로그인해 주세요.';
       case 'LOCATION_VERIFICATION_UNAVAILABLE':
-        return 'GPS 인증 서버를 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.';
+      case 'DORM_VERIFICATION_UNAVAILABLE':
+        return '인증 서버를 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.';
       default:
         return error.message;
     }
-  }
-
-  String _finalVerificationErrorMessage(ApiException error) {
-    switch (error.code) {
-      case 'ROOM_NUMBER_REQUIRED':
-        return '기숙사 인증 조건을 완료하지 못했습니다. 서버 상태를 확인한 뒤 다시 시도해 주세요.';
-      case 'GPS_VERIFICATION_REQUIRED':
-        return 'GPS 체류 인증을 완료한 뒤 최종 기숙사 인증을 진행해 주세요.';
-      case 'DORM_VERIFICATION_UNAVAILABLE':
-        return '최종 기숙사 인증 서버를 일시적으로 사용할 수 없습니다. 다시 시도해 주세요.';
-      default:
-        return _serverErrorMessage(error);
-    }
-  }
-
-  String _verificationStatusLabel(String status) {
-    switch (status) {
-      case 'NOT_STARTED':
-        return '아직 시작하지 않음';
-      case 'IN_PROGRESS':
-        return '체류 인증 진행 중';
-      case 'OUT_OF_RANGE':
-        return '기숙사 지정 범위 밖';
-      case 'EXPIRED':
-        return '인증 가능 시간이 지남';
-      case 'COMPLETED':
-        return 'GPS 체류 인증 완료';
-      default:
-        return 'GPS 인증 상태 확인 필요';
-    }
-  }
-
-  String _formatDuration(int seconds) {
-    final minutes = seconds ~/ 60;
-    final remainingSeconds = seconds % 60;
-    if (minutes == 0) return '$remainingSeconds초';
-    if (remainingSeconds == 0) return '$minutes분';
-    return '$minutes분 $remainingSeconds초';
-  }
-
-  String _formatKoreaDateTime(DateTime value) {
-    final korea = value.toUtc().add(const Duration(hours: 9));
-    final month = korea.month.toString().padLeft(2, '0');
-    final day = korea.day.toString().padLeft(2, '0');
-    final hour = korea.hour.toString().padLeft(2, '0');
-    final minute = korea.minute.toString().padLeft(2, '0');
-    return '${korea.year}.$month.$day $hour:$minute KST';
-  }
-
-  String _verificationWindowMessage() {
-    final status = _verificationStatus;
-    if (status == null) {
-      return '서버에서 GPS 인증 가능 시간을 확인합니다. 현재 위치는 버튼을 누른 순간에만 측정합니다.';
-    }
-    return '인증 가능 시간은 ${status.eligibleTimeStart}~${status.eligibleTimeEnd} '
-        '(${status.eligibleTimeZone})입니다. 현재 위치는 버튼을 누른 순간에만 측정합니다.';
-  }
-
-  Widget _buildVerificationStatusCard() {
-    if (_isVerificationLoading) {
-      return const _Card(
-        child: Row(
-          children: [
-            SizedBox(
-              width: 18,
-              height: 18,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
-            SizedBox(width: 10),
-            Text('GPS 인증 상태 확인 중...'),
-          ],
-        ),
-      );
-    }
-
-    final status = _verificationStatus;
-    if (status == null) return const SizedBox.shrink();
-
-    final statusColor = status.isCompleted
-        ? const Color(0xFF1D9B55)
-        : status.status == 'OUT_OF_RANGE' || status.status == 'EXPIRED'
-        ? const Color(0xFFD14343)
-        : _blue;
-
-    return _Card(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                status.isCompleted
-                    ? Icons.verified_rounded
-                    : Icons.timelapse_rounded,
-                color: statusColor,
-                size: 23,
-              ),
-              const SizedBox(width: 9),
-              Expanded(
-                child: Text(
-                  _verificationStatusLabel(status.status),
-                  style: TextStyle(
-                    color: statusColor,
-                    fontSize: 17,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Text(
-            '유효 위치 확인 ${status.validCheckCount}/${status.requiredCheckCount}회',
-            style: const TextStyle(fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 5),
-          Text(
-            '체류 시간 ${_formatDuration(status.dwellSeconds)} / '
-            '${_formatDuration(status.minimumDwellSeconds)}',
-            style: const TextStyle(color: Color(0xFF526079), fontSize: 13),
-          ),
-          const SizedBox(height: 5),
-          Text(
-            status.intervalSatisfied
-                ? '다음 위치 확인 간격을 충족했습니다.'
-                : '이전 확인과의 최소 간격을 기다려야 합니다.',
-            style: const TextStyle(color: Color(0xFF526079), fontSize: 13),
-          ),
-          const SizedBox(height: 10),
-          Text(
-            _verificationWindowMessage(),
-            style: const TextStyle(color: Color(0xFF697386), fontSize: 12),
-          ),
-          if (status.nextCheckAt != null) ...[
-            const SizedBox(height: 5),
-            Text(
-              '다음 확인 가능: ${_formatKoreaDateTime(status.nextCheckAt!)}',
-              style: const TextStyle(color: Color(0xFFB57900), fontSize: 12),
-            ),
-          ],
-          if (status.isCompleted) ...[
-            const SizedBox(height: 12),
-            Text(
-              _dormVerified == true
-                  ? 'GPS 체류 인증을 확인하여 기숙사 인증이 완료되었습니다.'
-                  : 'GPS 체류 인증이 완료되었습니다. 서버에서 최종 인증 상태를 확인하고 있습니다.',
-              style: const TextStyle(
-                color: Color(0xFF1D9B55),
-                fontSize: 13,
-                height: 1.45,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ] else if (status.additionalCheckRequired) ...[
-            const SizedBox(height: 12),
-            const Text(
-              '추가 위치 확인이 필요합니다. 서버가 반환한 다음 확인 가능 시각을 따라 주세요.',
-              style: TextStyle(
-                color: Color(0xFF526079),
-                fontSize: 13,
-                height: 1.45,
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildFinalVerificationCard() {
-    if (_verificationStatus?.isCompleted != true) {
-      return const SizedBox.shrink();
-    }
-    if (_isFinalVerificationLoading) {
-      return const _Card(
-        child: Row(
-          children: [
-            SizedBox(
-              width: 18,
-              height: 18,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
-            SizedBox(width: 10),
-            Text('최종 기숙사 인증 상태 확인 중...'),
-          ],
-        ),
-      );
-    }
-    if (_dormVerified == true) {
-      return const _Card(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(Icons.verified_rounded, color: Color(0xFF1D9B55)),
-            SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                'GPS 체류 조건을 서버에서 확인하여 기숙사 인증이 완료되었습니다.',
-                style: TextStyle(
-                  color: Color(0xFF1D9B55),
-                  fontSize: 13,
-                  height: 1.45,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-    if (_finalVerificationError != null) {
-      return _ErrorCard(
-        message: _finalVerificationError!,
-        onRetry: _retryFinalVerification,
-      );
-    }
-    return const SizedBox.shrink();
   }
 
   Widget _statusRow({
@@ -741,33 +446,43 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
   }
 
   Widget _buildAction() {
-    if (_isStatusLoading || _isVerificationLoading) {
+    if (_isStatusLoading || _isProfileLoading) {
       return const SizedBox(
         width: double.infinity,
-        child: OutlinedButton(onPressed: null, child: Text('위치 상태 확인 중...')),
+        child: OutlinedButton(onPressed: null, child: Text('인증 상태 확인 중...')),
       );
     }
-
-    if (_verificationStatus?.isCompleted == true) {
-      if (_dormVerified == true) {
-        return SizedBox(
-          width: double.infinity,
-          child: FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            style: FilledButton.styleFrom(
-              backgroundColor: _blue,
-              padding: const EdgeInsets.symmetric(vertical: 13),
-            ),
-            child: const Text('참여로 돌아가기'),
-          ),
-        );
-      }
-      return const SizedBox(
+    if (_profile == null) {
+      return SizedBox(
         width: double.infinity,
-        child: OutlinedButton(onPressed: null, child: Text('GPS 체류 인증 완료')),
+        child: OutlinedButton(
+          onPressed: _loadProfile,
+          child: const Text('인증 상태 다시 확인'),
+        ),
       );
     }
-
+    if (_profile?.roomNumber?.trim().isNotEmpty == true &&
+        _profile?.dormVerified == true) {
+      return SizedBox(
+        width: double.infinity,
+        child: FilledButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          style: FilledButton.styleFrom(backgroundColor: _blue),
+          child: const Text('돌아가기'),
+        ),
+      );
+    }
+    if (_profile?.roomNumber?.trim().isNotEmpty != true) {
+      return SizedBox(
+        width: double.infinity,
+        child: FilledButton.icon(
+          onPressed: _openRoomRegistration,
+          icon: const Icon(Icons.apartment_rounded),
+          label: const Text('호실 등록하기'),
+          style: FilledButton.styleFrom(backgroundColor: _blue),
+        ),
+      );
+    }
     if (_serviceEnabled == false) {
       return SizedBox(
         width: double.infinity,
@@ -779,7 +494,6 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
         ),
       );
     }
-
     if (_permission == LocationPermission.deniedForever) {
       return SizedBox(
         width: double.infinity,
@@ -791,19 +505,6 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
         ),
       );
     }
-
-    if (_accuracyStatus == LocationAccuracyStatus.reduced) {
-      return SizedBox(
-        width: double.infinity,
-        child: FilledButton.icon(
-          onPressed: _openAppSettings,
-          icon: const Icon(Icons.my_location_outlined),
-          label: const Text('정확한 위치 설정 열기'),
-          style: FilledButton.styleFrom(backgroundColor: _blue),
-        ),
-      );
-    }
-
     return SizedBox(
       width: double.infinity,
       child: FilledButton.icon(
@@ -835,17 +536,19 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
       ),
       body: SafeArea(
         child: RefreshIndicator(
-          onRefresh: _refreshAll,
+          onRefresh: () async {
+            await Future.wait([_refreshLocationStatus(), _loadProfile()]);
+          },
           child: ListView(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
             children: [
-              _InfoCard(
+              const _InfoCard(
                 icon: Icons.location_searching_rounded,
-                title: '수경재 위치 확인',
+                title: '기숙사 위치 확인',
                 message:
-                    '한국 시간 00:00~03:00에 기숙사 위치 확인을 진행합니다. '
-                    '현재 위치는 버튼을 누른 순간에만 한 번 측정합니다.',
+                    '한국 시간 00:00~03:00에 현재 위치를 한 번 확인합니다. '
+                    '허용 반경과 GPS 정확도를 서버가 확인한 뒤 인증을 완료합니다.',
               ),
               const SizedBox(height: 14),
               _Card(
@@ -874,7 +577,7 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
                     ),
                     _statusRow(
                       icon: Icons.gps_fixed_rounded,
-                      label: '현재 GPS 정확도',
+                      label: '최근 GPS 정확도',
                       value: _measurement == null
                           ? '아직 측정하지 않음'
                           : '${_measurement!.accuracyMeters.toStringAsFixed(1)} m',
@@ -882,53 +585,36 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
                   ],
                 ),
               ),
-              const SizedBox(height: 14),
-              _buildVerificationStatusCard(),
-              const SizedBox(height: 12),
-              _buildFinalVerificationCard(),
-              if (_verificationError != null) ...[
+              if (_profileError != null) ...[
                 const SizedBox(height: 12),
-                _ErrorCard(
-                  message: _verificationError!,
-                  onRetry: _loadVerificationStatus,
-                ),
+                _ErrorCard(message: _profileError!, onRetry: _loadProfile),
               ],
-              const SizedBox(height: 14),
-              _Card(child: _buildAction()),
               if (_error != null) ...[
                 const SizedBox(height: 12),
                 _ErrorCard(message: _error!, onRetry: _measureLocation),
               ],
-              if (_measurement != null) ...[
+              if (_profile?.roomNumber?.trim().isNotEmpty == true &&
+                  _profile?.dormVerified == true) ...[
                 const SizedBox(height: 12),
-                _Card(
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(Icons.check_circle, color: Color(0xFF1D9B55)),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          '현재 위치를 측정했습니다. 측정 정확도는 ${_measurement!.accuracyMeters.toStringAsFixed(1)} m입니다.\n'
-                          '서버가 반환한 체류 인증 상태를 확인하고, 조건을 충족하면 최종 인증 상태를 다시 조회합니다.',
-                          style: const TextStyle(
-                            color: Color(0xFF526079),
-                            fontSize: 13,
-                            height: 1.45,
-                          ),
-                        ),
-                      ),
-                    ],
+                const _Card(
+                  child: Text(
+                    '기숙사 인증이 완료되었습니다.',
+                    style: TextStyle(
+                      color: Color(0xFF1D9B55),
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
               ],
+              const SizedBox(height: 14),
+              _Card(child: _buildAction()),
               const SizedBox(height: 14),
               const _InfoCard(
                 icon: Icons.privacy_tip_outlined,
                 title: '개인정보 안내',
                 message:
-                    '위도·경도는 기기에 저장하거나 화면에 표시하지 않습니다. '
-                    '이 화면에서는 백그라운드 추적을 하지 않으며, 위치 인증 완료 상태도 변경하지 않습니다.',
+                    '위치 정보는 버튼을 누를 때 한 번만 서버에 전달해 인증에 사용합니다. '
+                    'GPS 좌표는 화면에 표시하거나 장기간 저장하지 않습니다.',
               ),
             ],
           ),

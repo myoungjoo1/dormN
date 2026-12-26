@@ -531,7 +531,9 @@ class ChatRoomTest(unittest.TestCase):
         self.assertEqual(context.exception.code, "CHAT_SELF_DM_NOT_ALLOWED")
 
     def test_unverified_user_cannot_use_chat(self):
-        connection = FakeConnection(fetchone_rows=[{"dorm_verified": False}])
+        connection = FakeConnection(
+            fetchone_rows=[{"room_number": "717-1", "dorm_verified": False}]
+        )
 
         with patch("app.routers.chat.get_connection", return_value=connection):
             with self.assertRaises(HTTPException) as context:
@@ -539,6 +541,18 @@ class ChatRoomTest(unittest.TestCase):
 
         self.assertEqual(context.exception.status_code, 403)
         self.assertEqual(context.exception.code, "DORM_VERIFICATION_REQUIRED")
+
+    def test_legacy_verified_user_without_room_cannot_use_chat(self):
+        connection = FakeConnection(
+            fetchone_rows=[{"room_number": None, "dorm_verified": True}]
+        )
+
+        with patch("app.routers.chat.get_connection", return_value=connection):
+            with self.assertRaises(HTTPException) as context:
+                create_direct_chat(TARGET_USER_ID, CURRENT_USER_ID)
+
+        self.assertEqual(context.exception.status_code, 403)
+        self.assertEqual(context.exception.code, "ROOM_NUMBER_REQUIRED")
 
     def test_group_chat_allows_post_author(self):
         connection = FakeConnection(

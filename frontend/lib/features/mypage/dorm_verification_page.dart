@@ -6,20 +6,30 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/api/api_exception.dart';
 import '../../core/api/dormn_api.dart';
 import '../../models/user_profile.dart';
+import '../onboarding/room_registration_page.dart';
 import '../verification/location_verification_page.dart';
 
 const _blue = Color(0xFF3156D9);
 const _pageBackground = Color(0xFFF7F8FC);
 
 class DormVerificationPage extends StatefulWidget {
-  const DormVerificationPage({super.key});
+  const DormVerificationPage({
+    this.api,
+    this.accessTokenProvider,
+    this.onProfileUpdated,
+    super.key,
+  });
+
+  final DormNApi? api;
+  final String? Function()? accessTokenProvider;
+  final ValueChanged<UserProfile>? onProfileUpdated;
 
   @override
   State<DormVerificationPage> createState() => _DormVerificationPageState();
 }
 
 class _DormVerificationPageState extends State<DormVerificationPage> {
-  final _api = const DormNApi();
+  DormNApi get _api => widget.api ?? const DormNApi();
   UserProfile? _profile;
   String? _error;
   bool _isLoading = true;
@@ -68,9 +78,16 @@ class _DormVerificationPageState extends State<DormVerificationPage> {
     }
   }
 
+  String? _currentAccessToken() {
+    final provider = widget.accessTokenProvider;
+    if (provider != null) return provider();
+    return _currentSession()?.accessToken;
+  }
+
   Future<void> _loadProfile() async {
     final requestVersion = ++_profileRequestVersion;
     final session = _currentSession();
+    final accessToken = _currentAccessToken();
     final userId = session?.user.id;
     _activeUserId = userId;
     if (mounted) {
@@ -81,7 +98,7 @@ class _DormVerificationPageState extends State<DormVerificationPage> {
       });
     }
 
-    if (session == null || session.accessToken.isEmpty) {
+    if (accessToken == null || accessToken.isEmpty) {
       if (!mounted || requestVersion != _profileRequestVersion) return;
       setState(() {
         _isLoading = false;
@@ -91,7 +108,7 @@ class _DormVerificationPageState extends State<DormVerificationPage> {
     }
 
     try {
-      final profile = await _api.getMyProfile(session.accessToken);
+      final profile = await _api.getMyProfile(accessToken);
       if (!mounted ||
           requestVersion != _profileRequestVersion ||
           _currentSession()?.user.id != userId) {
@@ -141,10 +158,41 @@ class _DormVerificationPageState extends State<DormVerificationPage> {
   }
 
   Future<void> _openLocationVerification() async {
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(builder: (_) => const LocationVerificationPage()),
+    final session = _currentSession();
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => LocationVerificationPage(
+          api: _api,
+          identityProvider: () {
+            final accessToken = _currentAccessToken();
+            final userId = session?.user.id;
+            if (accessToken == null || accessToken.isEmpty || userId == null) {
+              return null;
+            }
+            return (userId: userId, accessToken: accessToken);
+          },
+        ),
+      ),
     );
-    if (mounted) await _loadProfile();
+    if (mounted) {
+      await _loadProfile();
+      final profile = _profile;
+      if (profile != null) widget.onProfileUpdated?.call(profile);
+    }
+  }
+
+  Future<void> _openRoomRegistration() async {
+    final registeredProfile = await Navigator.of(context).push<UserProfile>(
+      MaterialPageRoute(
+        builder: (_) => RoomRegistrationPage(
+          api: _api,
+          accessTokenProvider: _currentAccessToken,
+        ),
+      ),
+    );
+    if (!mounted || registeredProfile == null) return;
+    setState(() => _profile = registeredProfile);
+    widget.onProfileUpdated?.call(registeredProfile);
   }
 
   @override
@@ -192,7 +240,8 @@ class _DormVerificationPageState extends State<DormVerificationPage> {
       return _ErrorState(message: '사용자 정보를 찾을 수 없습니다.', onRetry: _loadProfile);
     }
 
-    final verified = profile.dormVerified;
+    final roomRegistered = profile.roomNumber?.trim().isNotEmpty == true;
+    final verified = roomRegistered && profile.dormVerified;
     return RefreshIndicator(
       onRefresh: _loadProfile,
       child: ListView(
@@ -259,7 +308,11 @@ class _DormVerificationPageState extends State<DormVerificationPage> {
                     ),
                     const SizedBox(width: 9),
                     Text(
-                      verified ? '기숙사 인증 완료' : '기숙사 미인증',
+                      verified
+                          ? '기숙사 인증 완료'
+                          : roomRegistered
+                          ? '기숙사 미인증'
+                          : '호실 등록 필요',
                       style: const TextStyle(
                         fontSize: 17,
                         fontWeight: FontWeight.w800,
@@ -278,7 +331,7 @@ class _DormVerificationPageState extends State<DormVerificationPage> {
                     height: 1.45,
                   ),
                 ),
-                if (profile.dormVerifiedAt != null) ...[
+                if (verified && profile.dormVerifiedAt != null) ...[
                   const SizedBox(height: 8),
                   Text(
                     '인증 시각: ${_formatDate(profile.dormVerifiedAt!)}',
@@ -294,11 +347,26 @@ class _DormVerificationPageState extends State<DormVerificationPage> {
           const SizedBox(height: 14),
           _NoticeCard(
             icon: Icons.location_searching_rounded,
-            text: verified
+            text: !roomRegistered
+                ? 'GPS 인증 전에 기숙사 호실을 먼저 등록해주세요.'
+                : verified
                 ? '기숙사 인증 상태는 서버에서 관리됩니다. 이 화면에서는 상태를 임의로 변경하지 않습니다.'
-                : 'GPS 체류 인증을 진행해 주세요. 최종 인증 상태는 서버에서 관리됩니다.',
+                : '현재 위치를 확인해 주세요. 인증 조건을 충족하면 서버가 바로 기숙사 인증을 완료합니다.',
           ),
-          if (!verified) ...[
+          if (!roomRegistered) ...[
+            const SizedBox(height: 14),
+            _Card(
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: _openRoomRegistration,
+                  icon: const Icon(Icons.apartment_rounded),
+                  label: const Text('호실 등록하기'),
+                  style: FilledButton.styleFrom(backgroundColor: _blue),
+                ),
+              ),
+            ),
+          ] else if (!verified) ...[
             const SizedBox(height: 14),
             _Card(
               child: Column(
@@ -310,8 +378,8 @@ class _DormVerificationPageState extends State<DormVerificationPage> {
                   ),
                   const SizedBox(height: 8),
                   const Text(
-                    '앱을 사용하는 동안에만 현재 위치를 한 번 측정합니다. '
-                    '이 단계에서는 서버 인증을 완료하지 않습니다.',
+                    '버튼을 눌러 현재 위치를 한 번 측정합니다. '
+                    '기숙사 반경, GPS 정확도와 인증 가능 시간은 서버가 확인합니다.',
                     style: TextStyle(
                       color: Color(0xFF526079),
                       fontSize: 13,

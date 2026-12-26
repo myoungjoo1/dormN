@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/api/api_exception.dart';
 import '../../core/api/dormn_api.dart';
 import '../../models/chat_room.dart';
+import '../auth/login_page.dart';
 import '../mypage/mypage_page.dart';
 import '../mypage/purchase_history_page.dart';
 import 'chat_room_page.dart';
@@ -181,6 +182,24 @@ class _ChatRoomListPageState extends State<ChatRoomListPage> {
         .push<void>(MaterialPageRoute(builder: (_) => const MypagePage()));
   }
 
+  Future<void> _openParticipationHistory() async {
+    if (_currentSession() == null) {
+      final signedIn = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => const LoginPage(returnAfterSignIn: true),
+        ),
+      );
+      if (!mounted || signedIn != true || _currentSession() == null) return;
+    }
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => const PurchaseHistoryPage(
+          initialTab: PurchaseHistoryTab.participated,
+        ),
+      ),
+    );
+  }
+
   void _selectNavigation(int index) {
     if (index == 0) {
       Navigator.of(context).pop();
@@ -191,13 +210,7 @@ class _ChatRoomListPageState extends State<ChatRoomListPage> {
       return;
     }
     if (index == 1) {
-      Navigator.of(context).push<void>(
-        MaterialPageRoute(
-          builder: (_) => const PurchaseHistoryPage(
-            initialTab: PurchaseHistoryTab.participated,
-          ),
-        ),
-      );
+      _openParticipationHistory();
     }
   }
 

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart'
+    show debugPrint, debugPrintStack, kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -7,8 +9,10 @@ import '../../core/api/api_exception.dart';
 import '../../core/api/dormn_api.dart';
 import '../../models/participation.dart';
 import '../../models/post.dart';
+import '../../models/user_profile.dart';
 import '../auth/login_page.dart';
 import '../chat/chat_room_page.dart';
+import '../onboarding/room_registration_page.dart';
 import '../settlements/host_settlement_page.dart';
 import '../settlements/my_settlement_page.dart';
 import '../verification/location_verification_page.dart';
@@ -37,32 +41,37 @@ typedef AccessTokenProvider = String? Function();
 class PostDetailPage extends StatefulWidget {
   const PostDetailPage({
     required this.postId,
+    this.api,
     this.postLoader,
     this.currentUserIdProvider,
     this.quoteLoader,
     this.participationLoader,
     this.joinLoader,
     this.accessTokenProvider,
+    this.locationDevice,
     super.key,
   });
 
   final int postId;
+  final DormNApi? api;
   final PostLoader? postLoader;
   final CurrentUserIdProvider? currentUserIdProvider;
   final QuoteLoader? quoteLoader;
   final ParticipationLoader? participationLoader;
   final JoinLoader? joinLoader;
   final AccessTokenProvider? accessTokenProvider;
+  final LocationDevice? locationDevice;
 
   @override
   State<PostDetailPage> createState() => _PostDetailPageState();
 }
 
 class _PostDetailPageState extends State<PostDetailPage> {
-  final _api = const DormNApi();
+  DormNApi get _api => widget.api ?? const DormNApi();
   Post? _post;
   String? _currentUserId;
   bool? _dormVerified;
+  bool? _roomRegistered;
   MyParticipation? _myParticipation;
   ParticipationQuote? _quote;
   String? _quoteError;
@@ -74,6 +83,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
   bool _hasChanges = false;
   bool _isNotFound = false;
   bool _isOpeningChat = false;
+  bool _isOpeningDirectChat = false;
   Timer? _quoteDebounce;
   int _quoteRequestVersion = 0;
 
@@ -92,6 +102,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
   bool get _canJoin =>
       _canSelectJoin &&
       _currentUserId != null &&
+      _roomRegistered == true &&
       _dormVerified == true &&
       _participationError == null;
 
@@ -143,25 +154,52 @@ class _PostDetailPageState extends State<PostDetailPage> {
       String? participationError;
       final accessToken = _getAccessToken();
       bool? dormVerified;
-      if (currentUserId != null && accessToken != null && accessToken.isNotEmpty) {
+      bool? roomRegistered;
+      if (currentUserId != null &&
+          accessToken != null &&
+          accessToken.isNotEmpty) {
         try {
-          final profile = await _api.getMyProfile(accessToken);
+          final profile = await _api.getMyProfile(accessToken, debugLog: true);
           dormVerified = profile.dormVerified;
-        } catch (_) {
+          roomRegistered = profile.roomNumber?.isNotEmpty == true;
+        } catch (error, stackTrace) {
+          _debugLogFailure(
+            'profile lookup before participation check',
+            error,
+            stackTrace,
+          );
           // The participation API remains authoritative if this optional read fails.
         }
       }
+      if (kDebugMode) {
+        debugPrint(
+          '[PostDetail] participation-check context postId=${widget.postId} '
+          'userPresent=${currentUserId != null} '
+          'tokenPresent=${accessToken?.isNotEmpty == true} isAuthor=$isAuthor '
+          'roomRegistered=$roomRegistered dormVerified=$dormVerified',
+        );
+      }
       if (!isAuthor && accessToken != null && accessToken.isNotEmpty) {
         try {
-          final loader = widget.participationLoader ?? _api.getMyParticipation;
-          myParticipation = await loader(widget.postId, accessToken);
-        } on ApiException catch (error) {
-          if (error.code != 'DORM_VERIFICATION_REQUIRED') {
+          myParticipation = await _loadMyParticipation(
+            widget.postId,
+            accessToken,
+          );
+        } on ApiException catch (error, stackTrace) {
+          _debugLogFailure('participation lookup', error, stackTrace);
+          if (error.code != 'DORM_VERIFICATION_REQUIRED' &&
+              error.code != 'ROOM_NUMBER_REQUIRED') {
             participationError = '참여 여부를 확인하지 못했습니다. 잠시 후 다시 시도해주세요.';
           }
-        } catch (_) {
+        } catch (error, stackTrace) {
+          _debugLogFailure('participation lookup', error, stackTrace);
           participationError = '참여 여부를 확인하지 못했습니다. 잠시 후 다시 시도해주세요.';
         }
+      } else if (kDebugMode) {
+        debugPrint(
+          '[PostDetail] participation lookup skipped '
+          'reason=${isAuthor ? 'post_author' : 'missing_access_token'}',
+        );
       }
       if (_hasChanges && previousParticipation?.isJoined == true) {
         myParticipation = previousParticipation;
@@ -176,6 +214,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
         _post = post;
         _currentUserId = currentUserId;
         _dormVerified = dormVerified;
+        _roomRegistered = roomRegistered;
         _myParticipation = myParticipation;
         _participationError = participationError;
         _quote = null;
@@ -185,12 +224,14 @@ class _PostDetailPageState extends State<PostDetailPage> {
       });
 
       if (!isAuthor &&
+          roomRegistered == true &&
           dormVerified == true &&
           participationError == null &&
           myParticipation?.isJoined != true) {
         _scheduleQuote();
       }
-    } on ApiException catch (error) {
+    } on ApiException catch (error, stackTrace) {
+      _debugLogFailure('post detail load', error, stackTrace);
       if (!mounted) return;
       setState(() {
         _post = _hasChanges ? previousPost : null;
@@ -199,7 +240,8 @@ class _PostDetailPageState extends State<PostDetailPage> {
         _isLoading = false;
         _isNotFound = error.statusCode == 404 || error.code == 'POST_NOT_FOUND';
       });
-    } catch (_) {
+    } catch (error, stackTrace) {
+      _debugLogFailure('post detail load', error, stackTrace);
       if (!mounted) return;
       setState(() {
         _post = _hasChanges ? previousPost : null;
@@ -217,7 +259,8 @@ class _PostDetailPageState extends State<PostDetailPage> {
     }
     try {
       return Supabase.instance.client.auth.currentUser?.id;
-    } catch (_) {
+    } catch (error, stackTrace) {
+      _debugLogFailure('current user lookup', error, stackTrace);
       return null;
     }
   }
@@ -228,9 +271,57 @@ class _PostDetailPageState extends State<PostDetailPage> {
     }
     try {
       return Supabase.instance.client.auth.currentSession?.accessToken;
-    } catch (_) {
+    } catch (error, stackTrace) {
+      _debugLogFailure('access token lookup', error, stackTrace);
       return null;
     }
+  }
+
+  void _debugLogFailure(String location, Object error, StackTrace stackTrace) {
+    if (!kDebugMode) return;
+    if (error is ApiException) {
+      debugPrint(
+        '[PostDetail] $location errorType=${error.runtimeType} '
+        'status=${error.statusCode} error.code=${error.code}',
+      );
+    } else {
+      debugPrint('[PostDetail] $location exceptionType=${error.runtimeType}');
+    }
+    debugPrintStack(stackTrace: stackTrace, label: '[PostDetail] $location');
+  }
+
+  Future<MyParticipation> _loadMyParticipation(int postId, String accessToken) {
+    final loader = widget.participationLoader;
+    if (loader != null) return loader(postId, accessToken);
+    return _api.getMyParticipation(postId: postId, accessToken: accessToken);
+  }
+
+  Future<ParticipationQuote> _loadParticipationQuote(
+    int postId,
+    int quantity,
+    String accessToken,
+  ) {
+    final loader = widget.quoteLoader;
+    if (loader != null) return loader(postId, quantity, accessToken);
+    return _api.quoteParticipation(
+      postId: postId,
+      quantity: quantity,
+      accessToken: accessToken,
+    );
+  }
+
+  Future<Participation> _submitParticipation(
+    int postId,
+    int quantity,
+    String accessToken,
+  ) {
+    final loader = widget.joinLoader;
+    if (loader != null) return loader(postId, quantity, accessToken);
+    return _api.joinPost(
+      postId: postId,
+      quantity: quantity,
+      accessToken: accessToken,
+    );
   }
 
   void _scheduleQuote() {
@@ -267,8 +358,11 @@ class _PostDetailPageState extends State<PostDetailPage> {
     }
 
     try {
-      final loader = widget.quoteLoader ?? _api.quoteParticipation;
-      final quote = await loader(widget.postId, quantity, accessToken);
+      final quote = await _loadParticipationQuote(
+        widget.postId,
+        quantity,
+        accessToken,
+      );
       if (!mounted ||
           version != _quoteRequestVersion ||
           _quantity != quantity) {
@@ -348,11 +442,39 @@ class _PostDetailPageState extends State<PostDetailPage> {
         });
       }
 
-      var profile = await _api.getMyProfile(accessToken);
+      var profile = await _api.getMyProfile(accessToken, debugLog: true);
+      if (!mounted) return;
+      if (profile.roomNumber?.trim().isNotEmpty != true) {
+        final registeredProfile = await Navigator.of(context).push<UserProfile>(
+          MaterialPageRoute(
+            builder: (_) => RoomRegistrationPage(
+              api: _api,
+              accessTokenProvider: _getAccessToken,
+            ),
+          ),
+        );
+        if (!mounted || registeredProfile == null) return;
+        profile = registeredProfile;
+        setState(() {
+          _roomRegistered = true;
+          _dormVerified = profile.dormVerified;
+        });
+      }
       if (!profile.dormVerified) {
         final verified = await Navigator.of(context).push<bool>(
           MaterialPageRoute(
-            builder: (_) => const LocationVerificationPage(),
+            builder: (_) => LocationVerificationPage(
+              api: _api,
+              locationDevice: widget.locationDevice,
+              identityProvider: () {
+                final userId = _getCurrentUserId();
+                final token = _getAccessToken();
+                if (userId == null || token == null || token.isEmpty) {
+                  return null;
+                }
+                return (userId: userId, accessToken: token);
+              },
+            ),
           ),
         );
         if (!mounted || verified != true) {
@@ -364,10 +486,14 @@ class _PostDetailPageState extends State<PostDetailPage> {
           _showMessage('로그인 상태를 확인하지 못했습니다. 다시 시도해주세요.');
           return;
         }
-        profile = await _api.getMyProfile(accessToken);
+        profile = await _api.getMyProfile(accessToken, debugLog: true);
       }
       if (!profile.dormVerified) {
         _showMessage('서버에서 기숙사 인증 완료를 확인하지 못했습니다. 다시 확인해주세요.');
+        return;
+      }
+      if (profile.roomNumber?.trim().isNotEmpty != true) {
+        _showMessage('호실 등록 상태를 확인하지 못했습니다. 다시 시도해주세요.');
         return;
       }
 
@@ -378,12 +504,11 @@ class _PostDetailPageState extends State<PostDetailPage> {
       setState(() {
         _currentUserId = _getCurrentUserId() ?? _currentUserId;
         _dormVerified = profile.dormVerified;
+        _roomRegistered = true;
       });
 
       try {
-        final participationLoader =
-            widget.participationLoader ?? _api.getMyParticipation;
-        final existing = await participationLoader(widget.postId, accessToken);
+        final existing = await _loadMyParticipation(widget.postId, accessToken);
         if (existing.isJoined) {
           setState(() {
             _myParticipation = existing;
@@ -396,8 +521,11 @@ class _PostDetailPageState extends State<PostDetailPage> {
         if (error.code != 'DORM_VERIFICATION_REQUIRED') rethrow;
       }
 
-      final quoteLoader = widget.quoteLoader ?? _api.quoteParticipation;
-      final quote = await quoteLoader(widget.postId, selectedQuantity, accessToken);
+      final quote = await _loadParticipationQuote(
+        widget.postId,
+        selectedQuantity,
+        accessToken,
+      );
       if (!mounted) return;
       final confirmed = await showDialog<bool>(
         context: context,
@@ -437,14 +565,13 @@ class _PostDetailPageState extends State<PostDetailPage> {
       if (!mounted || confirmed != true) return;
 
       // Re-read the server-owned verification state immediately before joining.
-      profile = await _api.getMyProfile(accessToken);
+      profile = await _api.getMyProfile(accessToken, debugLog: true);
       if (!profile.dormVerified) {
         setState(() => _dormVerified = false);
         _showMessage('기숙사 인증 상태가 확인되지 않아 참여할 수 없습니다.');
         return;
       }
-      final loader = widget.joinLoader ?? _api.joinPost;
-      final participation = await loader(
+      final participation = await _submitParticipation(
         widget.postId,
         selectedQuantity,
         accessToken,
@@ -494,6 +621,8 @@ class _PostDetailPageState extends State<PostDetailPage> {
         return '참여하려면 로그인이 필요합니다.';
       case 'DORM_VERIFICATION_REQUIRED':
         return '기숙사 위치 인증을 완료한 사용자만 참여할 수 있어요.';
+      case 'ROOM_NUMBER_REQUIRED':
+        return '호실 등록 후 GPS 인증을 완료해주세요.';
       default:
         return '공동구매 참여에 실패했습니다. 잠시 후 다시 시도해주세요.';
     }
@@ -534,6 +663,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
             room: room,
             currentUserId: _currentUserId,
             postStatus: post.status,
+            api: _api,
           ),
         ),
       );
@@ -546,6 +676,40 @@ class _PostDetailPageState extends State<PostDetailPage> {
     }
   }
 
+  Future<void> _openDirectChatWithAuthor() async {
+    final post = _post;
+    final accessToken = _getAccessToken();
+    if (post == null || _isAuthor || !_isJoined || _isOpeningDirectChat) return;
+    if (accessToken == null || accessToken.isEmpty) {
+      _showMessage('로그인이 필요합니다. 다시 로그인해주세요.');
+      return;
+    }
+
+    setState(() => _isOpeningDirectChat = true);
+    try {
+      final room = await _api.createDirectChat(
+        userId: post.authorId,
+        accessToken: accessToken,
+      );
+      if (!mounted) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => ChatRoomPage(
+            room: room,
+            currentUserId: _currentUserId,
+            api: _api,
+          ),
+        ),
+      );
+    } on ApiException catch (error) {
+      if (mounted) _showMessage(_chatErrorMessage(error));
+    } catch (_) {
+      if (mounted) _showMessage('모집자와 1:1 채팅을 열지 못했습니다. 다시 시도해주세요.');
+    } finally {
+      if (mounted) setState(() => _isOpeningDirectChat = false);
+    }
+  }
+
   String _chatErrorMessage(ApiException error) {
     switch (error.code) {
       case 'DORM_VERIFICATION_REQUIRED':
@@ -554,7 +718,13 @@ class _PostDetailPageState extends State<PostDetailPage> {
       case 'INVALID_ACCESS_TOKEN':
         return '로그인이 필요합니다. 다시 로그인해주세요.';
       case 'CHAT_ACCESS_FORBIDDEN':
-        return '이 공동구매 채팅방에 접근할 권한이 없습니다.';
+        return '이 채팅방에 접근할 권한이 없습니다.';
+      case 'TARGET_DORM_VERIFICATION_REQUIRED':
+        return '모집자가 기숙사 인증을 완료하지 않아 1:1 채팅을 시작할 수 없습니다.';
+      case 'CHAT_SELF_DM_NOT_ALLOWED':
+        return '본인과 1:1 채팅을 시작할 수 없습니다.';
+      case 'USER_NOT_FOUND':
+        return '모집자를 찾을 수 없습니다.';
       case 'POST_NOT_FOUND':
       case 'CHAT_ROOM_NOT_FOUND':
         return '공동구매 채팅방을 찾을 수 없습니다.';
@@ -890,7 +1060,10 @@ class _PostDetailPageState extends State<PostDetailPage> {
     final post = _post!;
     final canChangeQuantity = _canSelectJoin;
     final hasVerifiedAccount =
-        _currentUserId != null && _dormVerified == true && _participationError == null;
+        _currentUserId != null &&
+        _roomRegistered == true &&
+        _dormVerified == true &&
+        _participationError == null;
     final hasValidQuote = _quote != null && _quote!.quantity == _quantity;
     final enabled =
         canChangeQuantity &&
@@ -1019,6 +1192,8 @@ class _PostDetailPageState extends State<PostDetailPage> {
                       ? '참여 처리 중'
                       : _currentUserId == null
                       ? '로그인하고 참여하기'
+                      : _roomRegistered != true
+                      ? '호실 등록 후 참여하기'
                       : _dormVerified != true
                       ? '기숙사 인증 후 참여하기'
                       : _quoteError != null
@@ -1053,13 +1228,56 @@ class _PostDetailPageState extends State<PostDetailPage> {
         ),
         child: Row(
           children: [
-            const Icon(Icons.check_circle, color: _blue),
-            const SizedBox(width: 8),
-            const Text('참여 완료', style: TextStyle(fontWeight: FontWeight.w800)),
-            const Spacer(),
-            Text(
-              '신청 수량 ${_myParticipation!.quantity}개',
-              style: const TextStyle(color: _blue, fontWeight: FontWeight.w700),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.check_circle, color: _blue),
+                      const SizedBox(width: 8),
+                      const Text(
+                        '참여 완료',
+                        style: TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                      const Spacer(),
+                      Text(
+                        '신청 수량 ${_myParticipation!.quantity}개',
+                        style: const TextStyle(
+                          color: _blue,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 42,
+                    child: OutlinedButton.icon(
+                      onPressed: _isOpeningDirectChat
+                          ? null
+                          : _openDirectChatWithAuthor,
+                      icon: _isOpeningDirectChat
+                          ? const SizedBox.square(
+                              dimension: 17,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.chat_bubble_outline_rounded),
+                      label: Text(
+                        _isOpeningDirectChat ? '채팅방 여는 중...' : '모집자와 1:1 채팅',
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: _blue,
+                        side: const BorderSide(color: Color(0xFFCBD5FF)),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
         ),

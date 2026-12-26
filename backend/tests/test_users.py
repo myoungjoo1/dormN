@@ -95,12 +95,14 @@ class SearchConnection:
         return self.cursor_instance
 
 
-def user_row(room_number="717-1"):
+def user_row(room_number="717-1", dorm_verified=False):
     return {
         "id": USER_ID,
         "room_number": room_number,
-        "dorm_verified": False,
-        "dorm_verified_at": None,
+        "dorm_verified": dorm_verified,
+        "dorm_verified_at": (
+            datetime(2026, 11, 15, tzinfo=timezone.utc) if dorm_verified else None
+        ),
         "created_at": datetime(2026, 11, 15, tzinfo=timezone.utc),
     }
 
@@ -124,8 +126,20 @@ class UserUpdateTest(unittest.TestCase):
         self.assertEqual(result["data"].room_number, "717-1")
         self.assertEqual(
             connection.cursor_instance.calls[0][1],
-            ("717-1", USER_ID),
+            ("717-1", "717-1", "717-1", USER_ID),
         )
+        self.assertIn("room_number IS DISTINCT FROM", connection.cursor_instance.calls[0][0])
+
+    def test_registering_room_resets_legacy_dorm_verification(self):
+        connection = FakeConnection(row=user_row(dorm_verified=False))
+
+        with patch("app.routers.users.get_connection", return_value=connection):
+            update_me(UserUpdateRequest(room_number="717-2"), USER_ID)
+
+        query, params = connection.cursor_instance.calls[0]
+        self.assertIn("dorm_verified = CASE", query)
+        self.assertIn("dorm_verified_at = CASE", query)
+        self.assertEqual(params, ("717-2", "717-2", "717-2", USER_ID))
 
     def test_duplicate_room_number_returns_conflict(self):
         connection = FakeConnection(error=UniqueViolation("duplicate room number"))
@@ -260,7 +274,7 @@ class UserSearchTest(unittest.TestCase):
     def test_search_returns_only_verified_other_user_minimal_fields(self):
         target_id = UUID("22222222-2222-2222-2222-222222222222")
         connection = SearchConnection(
-            fetchone_rows=[{"dorm_verified": True}],
+            fetchone_rows=[],
             fetchall_rows=[{"user_id": target_id, "room_number": "717-2"}],
         )
 
@@ -273,40 +287,22 @@ class UserSearchTest(unittest.TestCase):
             set(UserSearchResponse.model_fields),
             {"user_id", "room_number"},
         )
-        self.assertEqual(
-            connection.cursor_instance.calls[1][1],
-            ("717-2", USER_ID),
-        )
-        query = connection.cursor_instance.calls[1][0]
+        self.assertEqual(len(connection.cursor_instance.calls), 1)
+        self.assertEqual(connection.cursor_instance.calls[0][1], ("717-2", USER_ID))
+        query = connection.cursor_instance.calls[0][0]
         self.assertIn("dorm_verified = TRUE", query)
         self.assertNotIn("account_number", query)
 
-    def test_unverified_requester_cannot_search_users(self):
-        connection = SearchConnection(
-            fetchone_rows=[{"dorm_verified": False}],
-            fetchall_rows=[],
-        )
-
-        with patch("app.routers.users.get_connection", return_value=connection):
-            with self.assertRaises(HTTPException) as context:
-                search_users("717-2", USER_ID)
-
-        self.assertEqual(context.exception.status_code, 403)
-        self.assertEqual(
-            context.exception.code,
-            "DORM_VERIFICATION_REQUIRED",
-        )
-
     def test_search_excludes_requester_in_sql(self):
         connection = SearchConnection(
-            fetchone_rows=[{"dorm_verified": True}],
+            fetchone_rows=[],
             fetchall_rows=[],
         )
 
         with patch("app.routers.users.get_connection", return_value=connection):
             search_users("717-1", USER_ID)
 
-        query, params = connection.cursor_instance.calls[1]
+        query, params = connection.cursor_instance.calls[0]
         self.assertIn("id <> %s", query)
         self.assertEqual(params, ("717-1", USER_ID))
 

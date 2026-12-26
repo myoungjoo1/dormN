@@ -3,7 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, File, UploadFile, status
 
 from app.api import ApiException, ApiResponse
-from app.auth import get_current_user_id
+from app.auth import get_current_verified_user_id
 from app.schemas.post_images import PostImageUploadResponse
 from app.services.post_image_storage import (
     ImageRecordError,
@@ -25,7 +25,7 @@ router = APIRouter(prefix="/post-images", tags=["post-images"])
 )
 def upload_image(
     file: UploadFile = File(...),
-    current_user_id: UUID = Depends(get_current_user_id),
+    current_user_id: UUID = Depends(get_current_verified_user_id),
 ):
     try:
         upload = upload_post_image(file.file, current_user_id)

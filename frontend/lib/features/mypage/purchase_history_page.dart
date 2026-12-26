@@ -7,7 +7,6 @@ import '../../models/participation_history.dart';
 import '../../models/post.dart';
 import '../posts/post_detail_page.dart';
 import '../settlements/host_settlement_page.dart';
-import '../settlements/my_settlement_page.dart';
 
 const _blue = Color(0xFF3156D9);
 const _pageBackground = Color(0xFFF7F8FC);
@@ -19,10 +18,14 @@ enum _HistoryFilter { all, recruiting, inProgress, completed, cancelled }
 class PurchaseHistoryPage extends StatefulWidget {
   const PurchaseHistoryPage({
     required this.initialTab,
+    this.api,
+    this.accessTokenProvider,
     super.key,
   });
 
   final PurchaseHistoryTab initialTab;
+  final DormNApi? api;
+  final String? Function()? accessTokenProvider;
 
   @override
   State<PurchaseHistoryPage> createState() => _PurchaseHistoryPageState();
@@ -30,7 +33,7 @@ class PurchaseHistoryPage extends StatefulWidget {
 
 class _PurchaseHistoryPageState extends State<PurchaseHistoryPage>
     with SingleTickerProviderStateMixin {
-  final _api = const DormNApi();
+  DormNApi get _api => widget.api ?? const DormNApi();
   late final TabController _tabController;
   List<Post> _hostedPosts = [];
   List<ParticipationHistory> _participatedPosts = [];
@@ -41,12 +44,12 @@ class _PurchaseHistoryPageState extends State<PurchaseHistoryPage>
   bool _isOpeningEntry = false;
   int _requestVersion = 0;
 
-  PurchaseHistoryTab get _selectedTab =>
-      _tabController.index == 0
-          ? PurchaseHistoryTab.hosted
-          : PurchaseHistoryTab.participated;
+  PurchaseHistoryTab get _selectedTab => _tabController.index == 0
+      ? PurchaseHistoryTab.hosted
+      : PurchaseHistoryTab.participated;
 
-  _HistoryFilter get _selectedFilter => _selectedTab == PurchaseHistoryTab.hosted
+  _HistoryFilter get _selectedFilter =>
+      _selectedTab == PurchaseHistoryTab.hosted
       ? _hostedFilter
       : _participatedFilter;
 
@@ -74,9 +77,11 @@ class _PurchaseHistoryPageState extends State<PurchaseHistoryPage>
     setState(() {});
   }
 
-  Session? _currentSession() {
+  String? _currentAccessToken() {
+    final provider = widget.accessTokenProvider;
+    if (provider != null) return provider();
     try {
-      return Supabase.instance.client.auth.currentSession;
+      return Supabase.instance.client.auth.currentSession?.accessToken;
     } catch (_) {
       return null;
     }
@@ -91,8 +96,8 @@ class _PurchaseHistoryPageState extends State<PurchaseHistoryPage>
       });
     }
 
-    final session = _currentSession();
-    if (session == null) {
+    final accessToken = _currentAccessToken();
+    if (accessToken == null || accessToken.isEmpty) {
       if (!mounted || version != _requestVersion) return;
       setState(() {
         _isLoading = false;
@@ -102,9 +107,10 @@ class _PurchaseHistoryPageState extends State<PurchaseHistoryPage>
     }
 
     try {
-      final hostedFuture = _api.getMyPosts(accessToken: session.accessToken);
-      final participatedFuture =
-          _api.getMyParticipations(accessToken: session.accessToken);
+      final hostedFuture = _api.getMyPosts(accessToken: accessToken);
+      final participatedFuture = _api.getMyParticipations(
+        accessToken: accessToken,
+      );
       final results = await Future.wait([hostedFuture, participatedFuture]);
       if (!mounted || version != _requestVersion) return;
 
@@ -148,8 +154,9 @@ class _PurchaseHistoryPageState extends State<PurchaseHistoryPage>
     });
   }
 
-  List<Post> get _visibleHostedPosts =>
-      _hostedPosts.where((post) => _matchesFilter(post.status, _hostedFilter)).toList();
+  List<Post> get _visibleHostedPosts => _hostedPosts
+      .where((post) => _matchesFilter(post.status, _hostedFilter))
+      .toList();
 
   List<ParticipationHistory> get _visibleParticipatedPosts => _participatedPosts
       .where((item) => _matchesFilter(item.post.status, _participatedFilter))
@@ -162,7 +169,12 @@ class _PurchaseHistoryPageState extends State<PurchaseHistoryPage>
       case _HistoryFilter.recruiting:
         return status == 'RECRUITING';
       case _HistoryFilter.inProgress:
-        return const {'CLOSED', 'ORDERED', 'ARRIVED', 'PICKUP'}.contains(status);
+        return const {
+          'CLOSED',
+          'ORDERED',
+          'ARRIVED',
+          'PICKUP',
+        }.contains(status);
       case _HistoryFilter.completed:
         return status == 'COMPLETED';
       case _HistoryFilter.cancelled:
@@ -182,19 +194,13 @@ class _PurchaseHistoryPageState extends State<PurchaseHistoryPage>
   Future<void> _openParticipated(ParticipationHistory item) async {
     if (_isOpeningEntry) return;
     setState(() => _isOpeningEntry = true);
-    final Widget page = item.post.status == 'RECRUITING'
-        ? PostDetailPage(postId: item.post.id)
-        : _isInProgress(item.post.status)
-            ? MySettlementPage(postId: item.post.id)
-            : PostDetailPage(postId: item.post.id);
-    await _openPage(page);
+    await _openPage(PostDetailPage(postId: item.post.id, api: _api));
   }
 
   Future<void> _openPage(Widget page) async {
     try {
-      final result = await Navigator.of(context).push<Map<String, dynamic>>(
-        MaterialPageRoute(builder: (_) => page),
-      );
+      final result = await Navigator.of(context)
+          .push<Map<String, dynamic>>(MaterialPageRoute(builder: (_) => page));
       if (!mounted) return;
       setState(() => _isOpeningEntry = false);
       if (result?['changed'] == true) {
@@ -277,10 +283,7 @@ class _PurchaseHistoryPageState extends State<PurchaseHistoryPage>
             ..._visibleHostedPosts.map(
               (post) => Padding(
                 padding: const EdgeInsets.only(bottom: 12),
-                child: _HistoryCard(
-                  post: post,
-                  onTap: () => _openHosted(post),
-                ),
+                child: _HistoryCard(post: post, onTap: () => _openHosted(post)),
               ),
             )
           else
@@ -326,7 +329,9 @@ class _FilterRow extends StatelessWidget {
               onSelected: (_) => onSelected(filter.$1),
               selectedColor: _blue,
               labelStyle: TextStyle(
-                color: selected == filter.$1 ? Colors.white : const Color(0xFF526079),
+                color: selected == filter.$1
+                    ? Colors.white
+                    : const Color(0xFF526079),
                 fontWeight: FontWeight.w700,
                 fontSize: 12,
               ),
@@ -448,8 +453,10 @@ class _HistoryCard extends StatelessWidget {
     );
   }
 
-  String _formatNumber(int value) =>
-      value.toString().replaceAllMapped(RegExp(r'(?<!^)(?=(\d{3})+$)'), (match) => ',');
+  String _formatNumber(int value) => value.toString().replaceAllMapped(
+    RegExp(r'(?<!^)(?=(\d{3})+$)'),
+    (match) => ',',
+  );
 
   String _formatDate(DateTime date) {
     final local = date.toLocal();
@@ -497,8 +504,10 @@ class _ParticipationSummary extends StatelessWidget {
     }
   }
 
-  String _formatNumber(int value) =>
-      value.toString().replaceAllMapped(RegExp(r'(?<!^)(?=(\d{3})+$)'), (match) => ',');
+  String _formatNumber(int value) => value.toString().replaceAllMapped(
+    RegExp(r'(?<!^)(?=(\d{3})+$)'),
+    (match) => ',',
+  );
 }
 
 class _InfoPill extends StatelessWidget {
@@ -578,7 +587,11 @@ class _StatusBadge extends StatelessWidget {
       ),
       child: Text(
         _statusLabel(status),
-        style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.w800),
+        style: TextStyle(
+          color: color,
+          fontSize: 10,
+          fontWeight: FontWeight.w800,
+        ),
       ),
     );
   }

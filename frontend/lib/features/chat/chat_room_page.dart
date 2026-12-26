@@ -12,17 +12,26 @@ import '../../models/chat_room.dart';
 const _blue = Color(0xFF3156D9);
 const _pageBackground = Color(0xFFF7F8FC);
 
+typedef ChatSession = ({String userId, String accessToken});
+typedef ChatSessionProvider = ChatSession? Function();
+
 class ChatRoomPage extends StatefulWidget {
   const ChatRoomPage({
     required this.room,
     this.currentUserId,
     this.postStatus,
+    this.api,
+    this.sessionProvider,
+    this.connectWebSocket = true,
     super.key,
   });
 
   final ChatRoom room;
   final String? currentUserId;
   final String? postStatus;
+  final DormNApi? api;
+  final ChatSessionProvider? sessionProvider;
+  final bool connectWebSocket;
 
   @override
   State<ChatRoomPage> createState() => _ChatRoomPageState();
@@ -30,7 +39,7 @@ class ChatRoomPage extends StatefulWidget {
 
 class _ChatRoomPageState extends State<ChatRoomPage>
     with WidgetsBindingObserver {
-  final _api = const DormNApi();
+  DormNApi get _api => widget.api ?? const DormNApi();
   final _webSocket = ChatWebSocketManager();
   final _scrollController = ScrollController();
   final _messageController = TextEditingController();
@@ -86,9 +95,13 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     return '거래 상태를 확인할 수 없어 메시지를 보낼 수 없습니다.';
   }
 
-  Session? _currentSession() {
+  ChatSession? _currentSession() {
+    final provider = widget.sessionProvider;
+    if (provider != null) return provider();
     try {
-      return Supabase.instance.client.auth.currentSession;
+      final session = Supabase.instance.client.auth.currentSession;
+      if (session == null) return null;
+      return (userId: session.user.id, accessToken: session.accessToken);
     } catch (_) {
       return null;
     }
@@ -124,7 +137,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   Future<void> _loadData({
     bool jumpToLatest = true,
     bool recoverMissedMessages = false,
-    bool connectWebSocket = true,
+    bool? connectWebSocket,
   }) async {
     final requestVersion = ++_loadRequestVersion;
     if (mounted) {
@@ -137,7 +150,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     }
 
     final session = _currentSession();
-    final userId = session?.user.id;
+    final userId = session?.userId;
     _activeSessionUserId = userId;
     if (session == null) {
       if (!mounted || requestVersion != _loadRequestVersion) return;
@@ -148,9 +161,9 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       return;
     }
 
-    _currentUserId = widget.currentUserId ?? session.user.id;
+    _currentUserId = widget.currentUserId ?? session.userId;
     _postStatus = widget.postStatus;
-    if (connectWebSocket) {
+    if (connectWebSocket ?? widget.connectWebSocket) {
       unawaited(_connectWebSocket(session.accessToken));
     }
 
@@ -177,7 +190,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       );
       if (!mounted) return;
       if (requestVersion != _loadRequestVersion ||
-          _currentSession()?.user.id != userId) {
+          _currentSession()?.userId != userId) {
         return;
       }
 
@@ -221,7 +234,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
 
       if (!mounted ||
           requestVersion != _loadRequestVersion ||
-          _currentSession()?.user.id != userId) {
+          _currentSession()?.userId != userId) {
         return;
       }
 
@@ -263,7 +276,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     final session = _currentSession();
     if (session == null) return;
     final requestVersion = _loadRequestVersion;
-    final userId = session.user.id;
+    final userId = session.userId;
 
     final previousPixels = _scrollController.hasClients
         ? _scrollController.position.pixels
@@ -283,7 +296,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       );
       if (!mounted) return;
       if (requestVersion != _loadRequestVersion ||
-          _currentSession()?.user.id != userId) {
+          _currentSession()?.userId != userId) {
         setState(() => _isLoadingOlder = false);
         return;
       }
@@ -311,7 +324,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     } on ApiException catch (error) {
       if (!mounted ||
           requestVersion != _loadRequestVersion ||
-          _currentSession()?.user.id != userId) {
+          _currentSession()?.userId != userId) {
         if (mounted) setState(() => _isLoadingOlder = false);
         return;
       }
@@ -320,7 +333,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     } catch (_) {
       if (!mounted ||
           requestVersion != _loadRequestVersion ||
-          _currentSession()?.user.id != userId) {
+          _currentSession()?.userId != userId) {
         if (mounted) setState(() => _isLoadingOlder = false);
         return;
       }
@@ -432,7 +445,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     }
 
     final requestVersion = _loadRequestVersion;
-    final userId = session.user.id;
+    final userId = session.userId;
     setState(() => _isSending = true);
     try {
       final sentMessage = await _api.sendChatMessage(
@@ -442,7 +455,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       );
       if (!mounted) return;
       if (requestVersion != _loadRequestVersion ||
-          _currentSession()?.user.id != userId) {
+          _currentSession()?.userId != userId) {
         setState(() => _isSending = false);
         return;
       }
@@ -455,7 +468,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     } on ApiException catch (error) {
       if (!mounted ||
           requestVersion != _loadRequestVersion ||
-          _currentSession()?.user.id != userId) {
+          _currentSession()?.userId != userId) {
         if (mounted) setState(() => _isSending = false);
         return;
       }
@@ -467,7 +480,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     } catch (_) {
       if (!mounted ||
           requestVersion != _loadRequestVersion ||
-          _currentSession()?.user.id != userId) {
+          _currentSession()?.userId != userId) {
         if (mounted) setState(() => _isSending = false);
         return;
       }
@@ -505,7 +518,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     }
 
     final requestVersion = _loadRequestVersion;
-    final userId = session.user.id;
+    final userId = session.userId;
     setState(() => _deletingMessageIds.add(message.id));
     try {
       final deletedMessage = await _api.deleteChatMessage(
@@ -515,7 +528,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       );
       if (!mounted ||
           requestVersion != _loadRequestVersion ||
-          _currentSession()?.user.id != userId) {
+          _currentSession()?.userId != userId) {
         return;
       }
       setState(() {
@@ -556,6 +569,188 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Future<void> _showParticipantMenu(ChatMessage message) async {
+    final participantId = message.senderId;
+    if (!widget.room.isGroup ||
+        participantId == null ||
+        participantId == _currentUserId) {
+      return;
+    }
+    final chatContext = context;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) {
+        var isCreatingChat = false;
+        String? errorMessage;
+
+        return StatefulBuilder(
+          builder: (_, setSheetState) {
+            Future<void> startDirectChat() async {
+              if (isCreatingChat) return;
+              setSheetState(() {
+                isCreatingChat = true;
+                errorMessage = null;
+              });
+
+              try {
+                final session = _currentSession();
+                if (session == null) {
+                  throw const ApiException(
+                    401,
+                    'AUTH_REQUIRED',
+                    '로그인이 필요합니다. 다시 로그인해주세요.',
+                  );
+                }
+                final room = await _api.createDirectChat(
+                  userId: participantId,
+                  accessToken: session.accessToken,
+                );
+                if (!mounted || !sheetContext.mounted) return;
+                Navigator.of(sheetContext).pop();
+                await Navigator.of(chatContext).push<void>(
+                  MaterialPageRoute(
+                    builder: (_) => ChatRoomPage(
+                      room: room,
+                      api: _api,
+                      currentUserId: _currentUserId,
+                      sessionProvider: widget.sessionProvider,
+                      connectWebSocket: widget.connectWebSocket,
+                    ),
+                  ),
+                );
+              } on ApiException catch (error) {
+                if (!sheetContext.mounted) return;
+                setSheetState(() {
+                  errorMessage = _directChatErrorMessage(error);
+                  isCreatingChat = false;
+                });
+              } catch (_) {
+                if (!sheetContext.mounted) return;
+                setSheetState(() {
+                  errorMessage = '1:1 채팅방을 열지 못했습니다. 다시 시도해주세요.';
+                  isCreatingChat = false;
+                });
+              }
+            }
+
+            return SafeArea(
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 38,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFD9DDE7),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    Row(
+                      children: [
+                        const CircleAvatar(
+                          backgroundColor: Color(0xFFE8EDFF),
+                          foregroundColor: _blue,
+                          child: Icon(Icons.person_rounded),
+                        ),
+                        const SizedBox(width: 12),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              '호실 정보',
+                              style: TextStyle(
+                                color: Color(0xFF697386),
+                                fontSize: 12,
+                              ),
+                            ),
+                            Text(
+                              message.senderRoomNumber ?? '호실 미등록',
+                              style: const TextStyle(
+                                color: Color(0xFF172033),
+                                fontSize: 18,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    if (errorMessage != null) ...[
+                      const SizedBox(height: 14),
+                      Text(
+                        errorMessage!,
+                        style: const TextStyle(
+                          color: Color(0xFFB42318),
+                          fontSize: 13,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 18),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: isCreatingChat ? null : startDirectChat,
+                        icon: isCreatingChat
+                            ? const SizedBox.square(
+                                dimension: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.chat_bubble_outline_rounded),
+                        label: Text(
+                          isCreatingChat ? '채팅방 여는 중...' : '1:1 채팅하기',
+                        ),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: _blue,
+                          minimumSize: const Size.fromHeight(46),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  String _directChatErrorMessage(ApiException error) {
+    switch (error.code) {
+      case 'AUTH_REQUIRED':
+      case 'INVALID_ACCESS_TOKEN':
+        return '로그인이 필요합니다. 다시 로그인해주세요.';
+      case 'DORM_VERIFICATION_REQUIRED':
+        return '기숙사 인증을 완료한 사용자만 1:1 채팅을 이용할 수 있어요.';
+      case 'TARGET_DORM_VERIFICATION_REQUIRED':
+        return '상대 사용자가 기숙사 인증을 완료하지 않아 1:1 채팅을 시작할 수 없습니다.';
+      case 'CHAT_ACCESS_FORBIDDEN':
+        return '1:1 채팅을 시작할 권한이 없습니다.';
+      case 'USER_NOT_FOUND':
+        return '상대 사용자를 찾을 수 없습니다.';
+      default:
+        return error.message;
+    }
+  }
+
   bool _isMine(ChatMessage message) => message.senderId == _currentUserId;
 
   bool _isDifferentDate(ChatMessage previous, ChatMessage current) {
@@ -588,36 +783,38 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     _webSocketStatusSubscription = _webSocket.status.listen(
       _handleWebSocketStatus,
     );
-    try {
-      _authStateSubscription = Supabase.instance.client.auth.onAuthStateChange
-          .listen((state) {
-            final nextUserId = state.session?.user.id;
-            if (nextUserId != _activeSessionUserId) {
-              _loadRequestVersion += 1;
-              _activeSessionUserId = nextUserId;
-              unawaited(_webSocket.disconnect());
-              if (mounted) {
-                setState(() {
-                  _messages = [];
-                  _currentUserId = null;
-                  _postStatus = null;
-                  _isSending = false;
-                  _isLoadingOlder = false;
-                  _error = nextUserId == null
-                      ? '로그인이 필요합니다. 다시 로그인해주세요.'
-                      : null;
-                  _statusError = null;
-                  _isLoading = nextUserId != null;
-                });
+    if (widget.sessionProvider == null) {
+      try {
+        _authStateSubscription = Supabase.instance.client.auth.onAuthStateChange
+            .listen((state) {
+              final nextUserId = state.session?.user.id;
+              if (nextUserId != _activeSessionUserId) {
+                _loadRequestVersion += 1;
+                _activeSessionUserId = nextUserId;
+                unawaited(_webSocket.disconnect());
+                if (mounted) {
+                  setState(() {
+                    _messages = [];
+                    _currentUserId = null;
+                    _postStatus = null;
+                    _isSending = false;
+                    _isLoadingOlder = false;
+                    _error = nextUserId == null
+                        ? '로그인이 필요합니다. 다시 로그인해주세요.'
+                        : null;
+                    _statusError = null;
+                    _isLoading = nextUserId != null;
+                  });
+                }
+                if (nextUserId != null) unawaited(_loadData());
               }
-              if (nextUserId != null) unawaited(_loadData());
-            }
-          });
-    } catch (_) {
-      // The page still follows the current session for ordinary requests.
+            });
+      } catch (_) {
+        // The page still follows the current session for ordinary requests.
+      }
     }
     _scrollController.addListener(_handleScroll);
-    _loadData();
+    _loadData(connectWebSocket: widget.connectWebSocket);
   }
 
   @override
@@ -750,6 +947,12 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                   message: message,
                   isMine: _isMine(message),
                   time: _formatTime(message.createdAt),
+                  onProfileTap:
+                      widget.room.isGroup &&
+                          message.senderId != null &&
+                          message.senderId != _currentUserId
+                      ? () => _showParticipantMenu(message)
+                      : null,
                   onDelete: _canDeleteMessage(message)
                       ? () => _deleteMessage(message)
                       : null,
@@ -780,12 +983,14 @@ class _MessageBubble extends StatelessWidget {
     required this.message,
     required this.isMine,
     required this.time,
+    required this.onProfileTap,
     required this.onDelete,
   });
 
   final ChatMessage message;
   final bool isMine;
   final String time;
+  final VoidCallback? onProfileTap;
   final VoidCallback? onDelete;
 
   @override
@@ -852,27 +1057,64 @@ class _MessageBubble extends StatelessWidget {
         if (!isMine)
           Padding(
             padding: const EdgeInsets.only(left: 4, bottom: 4),
-            child: Text(
-              message.senderRoomNumber ?? '사용자',
-              style: const TextStyle(
-                color: Color(0xFF697386),
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
+            child: onProfileTap == null
+                ? Text(
+                    message.senderRoomNumber ?? '사용자',
+                    style: const TextStyle(
+                      color: Color(0xFF697386),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  )
+                : InkWell(
+                    onTap: onProfileTap,
+                    borderRadius: BorderRadius.circular(8),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 2,
+                      ),
+                      child: Text(
+                        message.senderRoomNumber ?? '사용자',
+                        style: const TextStyle(
+                          color: Color(0xFF697386),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
           ),
         Row(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             if (!isMine)
-              const Padding(
-                padding: EdgeInsets.only(right: 7),
-                child: CircleAvatar(
-                  radius: 17,
-                  backgroundColor: Color(0xFFE8EDFF),
-                  child: Icon(Icons.person_rounded, size: 19, color: _blue),
-                ),
+              Padding(
+                padding: const EdgeInsets.only(right: 7),
+                child: onProfileTap == null
+                    ? const CircleAvatar(
+                        radius: 17,
+                        backgroundColor: Color(0xFFE8EDFF),
+                        child: Icon(
+                          Icons.person_rounded,
+                          size: 19,
+                          color: _blue,
+                        ),
+                      )
+                    : InkWell(
+                        onTap: onProfileTap,
+                        customBorder: const CircleBorder(),
+                        child: const CircleAvatar(
+                          radius: 17,
+                          backgroundColor: Color(0xFFE8EDFF),
+                          child: Icon(
+                            Icons.person_rounded,
+                            size: 19,
+                            color: _blue,
+                          ),
+                        ),
+                      ),
               ),
             bubble,
             Padding(

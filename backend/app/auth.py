@@ -94,12 +94,12 @@ def get_current_user_id(
 def get_current_verified_user_id(
     current_user_id: UUID = Depends(get_current_user_id),
 ) -> UUID:
-    """Require the current user's server-side dorm verification for services."""
+    """Require a registered room and server-side dorm verification for services."""
     with get_connection() as conn:
         with conn.cursor() as cursor:
             cursor.execute(
                 """
-                SELECT dorm_verified
+                SELECT room_number, dorm_verified
                 FROM public.users
                 WHERE id = %s
                 """,
@@ -109,7 +109,13 @@ def get_current_verified_user_id(
 
     if row is None:
         raise ApiException(404, "USER_NOT_FOUND", "User not found")
-    if not row[0]:
+    if row[0] is None or not str(row[0]).strip():
+        raise ApiException(
+            403,
+            "ROOM_NUMBER_REQUIRED",
+            "Register a room number before using this service",
+        )
+    if not row[1]:
         raise ApiException(
             403,
             "DORM_VERIFICATION_REQUIRED",

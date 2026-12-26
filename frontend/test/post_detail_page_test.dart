@@ -2,11 +2,17 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart';
 
 import 'package:frontend/core/api/api_exception.dart';
+import 'package:frontend/core/api/dormn_api.dart';
+import 'package:frontend/features/chat/chat_room_page.dart';
 import 'package:frontend/features/posts/post_detail_page.dart';
+import 'package:frontend/features/verification/location_verification_page.dart';
 import 'package:frontend/models/participation.dart';
+import 'package:frontend/models/chat_room.dart';
 import 'package:frontend/models/post.dart';
+import 'package:frontend/models/user_profile.dart';
 
 Post buildPost({String status = 'RECRUITING', int remainingQuantity = 6}) {
   return Post(
@@ -30,16 +36,184 @@ Post buildPost({String status = 'RECRUITING', int remainingQuantity = 6}) {
   );
 }
 
+UserProfile buildProfile({String? roomNumber, required bool dormVerified}) {
+  return UserProfile(
+    id: '00000000-0000-0000-0000-000000000002',
+    roomNumber: roomNumber,
+    dormVerified: dormVerified,
+    dormVerifiedAt: dormVerified ? DateTime.now() : null,
+    createdAt: DateTime.now(),
+  );
+}
+
+class FakeDormNApi extends DormNApi {
+  FakeDormNApi({
+    required this.testPost,
+    required this.profile,
+    this.participationError,
+  }) : super();
+
+  final Post testPost;
+  UserProfile profile;
+  final ApiException? participationError;
+  bool isJoined = false;
+  int participationCalls = 0;
+  int quoteCalls = 0;
+  int joinCalls = 0;
+  int roomUpdateCalls = 0;
+  int locationCheckCalls = 0;
+  int directChatCalls = 0;
+  String? directChatUserId;
+  String? directChatAccessToken;
+
+  @override
+  Future<Post> getPost(int postId) async => testPost;
+
+  @override
+  Future<UserProfile> getMyProfile(
+    String accessToken, {
+    Duration? timeout,
+    bool debugLog = false,
+  }) async => profile;
+
+  @override
+  Future<UserProfile> updateMyProfile({
+    required String roomNumber,
+    required String accessToken,
+  }) async {
+    roomUpdateCalls += 1;
+    profile = buildProfile(roomNumber: roomNumber, dormVerified: false);
+    return profile;
+  }
+
+  @override
+  Future<UserProfile> submitLocationCheck({
+    required double latitude,
+    required double longitude,
+    required double accuracyMeters,
+    required String accessToken,
+  }) async {
+    locationCheckCalls += 1;
+    profile = buildProfile(roomNumber: profile.roomNumber, dormVerified: true);
+    return profile;
+  }
+
+  @override
+  Future<MyParticipation> getMyParticipation({
+    required int postId,
+    required String accessToken,
+  }) async {
+    participationCalls += 1;
+    final error = participationError;
+    if (error != null) throw error;
+    return MyParticipation(
+      isJoined: isJoined,
+      participationId: isJoined ? 99 : null,
+      quantity: isJoined ? 1 : null,
+    );
+  }
+
+  @override
+  Future<ParticipationQuote> quoteParticipation({
+    required int postId,
+    required int quantity,
+    required String accessToken,
+  }) async {
+    quoteCalls += 1;
+    return ParticipationQuote(
+      postId: postId,
+      quantity: quantity,
+      estimatedAmount: 22900 * quantity ~/ 24,
+      remainingQuantityAfterJoin: testPost.remainingQuantity - quantity,
+    );
+  }
+
+  @override
+  Future<Participation> joinPost({
+    required int postId,
+    required int quantity,
+    required String accessToken,
+  }) async {
+    joinCalls += 1;
+    isJoined = true;
+    return Participation(
+      id: 99,
+      postId: postId,
+      userId: profile.id,
+      quantity: quantity,
+      createdAt: DateTime.now(),
+    );
+  }
+
+  @override
+  Future<ChatRoom> createDirectChat({
+    required String userId,
+    required String accessToken,
+  }) async {
+    directChatCalls += 1;
+    directChatUserId = userId;
+    directChatAccessToken = accessToken;
+    return ChatRoom(
+      id: 17,
+      roomType: 'DM',
+      postId: null,
+      productName: null,
+      otherUserId: userId,
+      otherUserRoomNumber: '717-1',
+      createdAt: DateTime.now(),
+    );
+  }
+}
+
+class FakeLocationDevice implements LocationDevice {
+  @override
+  Future<bool> isLocationServiceEnabled() async => true;
+
+  @override
+  Future<LocationPermission> checkPermission() async =>
+      LocationPermission.whileInUse;
+
+  @override
+  Future<LocationPermission> requestPermission() async =>
+      LocationPermission.whileInUse;
+
+  @override
+  Future<LocationAccuracyStatus> getAccuracyStatus() async =>
+      LocationAccuracyStatus.precise;
+
+  @override
+  Future<LocationMeasurement> getCurrentLocation() async =>
+      const LocationMeasurement(
+        latitude: 37.5,
+        longitude: 126.9,
+        accuracyMeters: 5,
+      );
+
+  @override
+  Future<bool> openAppSettings() async => true;
+
+  @override
+  Future<bool> openLocationSettings() async => true;
+}
+
 Widget buildPage({
   required PostLoader loader,
   String? currentUserId,
   ParticipationLoader? participationLoader,
   QuoteLoader? quoteLoader,
   JoinLoader? joinLoader,
+  FakeDormNApi? api,
 }) {
+  final pageApi =
+      api ??
+      FakeDormNApi(
+        testPost: buildPost(),
+        profile: buildProfile(roomNumber: '717-2', dormVerified: true),
+      );
   return MaterialApp(
     home: PostDetailPage(
       postId: 1,
+      api: pageApi,
       postLoader: loader,
       currentUserIdProvider: () => currentUserId,
       accessTokenProvider: () => 'access-token',
@@ -71,6 +245,22 @@ Widget buildPage({
               createdAt: DateTime.now(),
             );
           }),
+    ),
+  );
+}
+
+Widget buildDefaultApiPage({
+  required FakeDormNApi api,
+  required String currentUserId,
+  LocationDevice? locationDevice,
+}) {
+  return MaterialApp(
+    home: PostDetailPage(
+      postId: api.testPost.id,
+      api: api,
+      currentUserIdProvider: () => currentUserId,
+      accessTokenProvider: () => 'access-token',
+      locationDevice: locationDevice,
     ),
   );
 }
@@ -149,6 +339,118 @@ void main() {
     expect(find.text('Test product'), findsOneWidget);
   });
 
+  testWidgets(
+    'does not show a participation lookup error for an unverified user',
+    (tester) async {
+      final api = FakeDormNApi(
+        testPost: buildPost(),
+        profile: buildProfile(roomNumber: null, dormVerified: false),
+        participationError: const ApiException(
+          403,
+          'DORM_VERIFICATION_REQUIRED',
+          'Dorm verification is required',
+        ),
+      );
+      await tester.pumpWidget(
+        buildDefaultApiPage(
+          api: api,
+          currentUserId: '00000000-0000-0000-0000-000000000002',
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(api.participationCalls, 1);
+      expect(find.text('호실 등록 후 참여하기'), findsOneWidget);
+      expect(find.text('참여 여부를 확인하지 못했습니다. 잠시 후 다시 시도해주세요.'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'registers a legacy roomless account, re-verifies GPS, and returns to its post',
+    (tester) async {
+      final api = FakeDormNApi(
+        testPost: buildPost(),
+        profile: buildProfile(roomNumber: null, dormVerified: true),
+      );
+      await tester.pumpWidget(
+        buildDefaultApiPage(
+          api: api,
+          currentUserId: '00000000-0000-0000-0000-000000000002',
+          locationDevice: FakeLocationDevice(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('호실 등록 후 참여하기'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), '717-2');
+      await tester.tap(find.text('호실 등록하고 계속하기'));
+      await tester.pumpAndSettle();
+
+      expect(api.roomUpdateCalls, 1);
+      expect(find.text('기숙사 위치 인증'), findsOneWidget);
+      await tester.tap(find.text('현재 위치 확인'));
+      await tester.pumpAndSettle();
+
+      expect(api.locationCheckCalls, 1);
+      expect(find.text('공동구매 참여 확인'), findsOneWidget);
+      await tester.tap(find.text('취소'));
+      await tester.pumpAndSettle();
+      expect(find.text('Test product'), findsOneWidget);
+      expect(find.text('공동구매 참여하기'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'uses the default API methods for a verified member participation',
+    (tester) async {
+      final api = FakeDormNApi(
+        testPost: buildPost(),
+        profile: buildProfile(roomNumber: '717-2', dormVerified: true),
+      );
+      await tester.pumpWidget(
+        buildDefaultApiPage(
+          api: api,
+          currentUserId: '00000000-0000-0000-0000-000000000002',
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(api.participationCalls, 1);
+      expect(api.quoteCalls, 1);
+      expect(find.text('954원'), findsWidgets);
+
+      await tester.tap(find.text('공동구매 참여하기'));
+      await tester.pumpAndSettle();
+      expect(find.text('공동구매 참여 확인'), findsOneWidget);
+
+      await tester.tap(find.text('참여 확정'));
+      await tester.pumpAndSettle();
+
+      expect(api.joinCalls, 1);
+      expect(api.participationCalls, 3);
+      expect(find.text('참여 완료'), findsOneWidget);
+    },
+  );
+
+  testWidgets('does not query participation for the post author', (
+    tester,
+  ) async {
+    final post = buildPost();
+    final api = FakeDormNApi(
+      testPost: post,
+      profile: buildProfile(roomNumber: null, dormVerified: false),
+    );
+    await tester.pumpWidget(
+      buildDefaultApiPage(api: api, currentUserId: post.authorId),
+    );
+    await tester.pumpAndSettle();
+
+    expect(api.participationCalls, 0);
+    expect(api.quoteCalls, 0);
+    expect(find.text('공동구매 참여하기'), findsNothing);
+  });
+
   testWidgets('shows the current participation instead of join controls', (
     tester,
   ) async {
@@ -168,6 +470,55 @@ void main() {
     expect(find.text('참여 완료'), findsOneWidget);
     expect(find.text('신청 수량 4개'), findsOneWidget);
     expect(find.text('공동구매 참여하기'), findsNothing);
+  });
+
+  testWidgets('joined participant can open a DM with the post host', (
+    tester,
+  ) async {
+    final post = buildPost();
+    final api = FakeDormNApi(
+      testPost: post,
+      profile: buildProfile(roomNumber: '717-2', dormVerified: true),
+    );
+    await tester.pumpWidget(
+      buildPage(
+        loader: (_) async => post,
+        currentUserId: '00000000-0000-0000-0000-000000000002',
+        api: api,
+        participationLoader: (_, _) async => const MyParticipation(
+          isJoined: true,
+          participationId: 55,
+          quantity: 4,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('모집자와 1:1 채팅'), findsOneWidget);
+    await tester.tap(find.text('모집자와 1:1 채팅'));
+    await tester.pumpAndSettle();
+
+    expect(api.directChatCalls, 1);
+    expect(api.directChatUserId, post.authorId);
+    expect(api.directChatAccessToken, 'access-token');
+    expect(find.byType(ChatRoomPage), findsOneWidget);
+    expect(tester.widget<ChatRoomPage>(find.byType(ChatRoomPage)).room.id, 17);
+
+    Navigator.of(tester.element(find.byType(ChatRoomPage))).pop();
+    await tester.pumpAndSettle();
+    expect(find.text('공동구매 상세'), findsOneWidget);
+  });
+
+  testWidgets('post author does not get the participant-only DM button', (
+    tester,
+  ) async {
+    final post = buildPost();
+    await tester.pumpWidget(
+      buildPage(loader: (_) async => post, currentUserId: post.authorId),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('모집자와 1:1 채팅'), findsNothing);
   });
 
   testWidgets('disables joining when quote lookup fails', (tester) async {
@@ -248,8 +599,20 @@ void main() {
     await tester.tap(find.text('공동구매 참여하기'));
     await tester.pumpAndSettle();
     expect(find.text('신청 수량'), findsOneWidget);
-    expect(find.text('예상 부담 금액'), findsOneWidget);
-    expect(find.text('픽업 장소'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('예상 부담 금액'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('픽업 장소'),
+      ),
+      findsOneWidget,
+    );
     expect(find.text('모집 마감 후 최종 정산 금액이 확정됩니다.'), findsOneWidget);
 
     await tester.tap(find.text('참여 확정'));
@@ -257,9 +620,8 @@ void main() {
 
     expect(joinCalls, 1);
     expect(postCalls, greaterThanOrEqualTo(2));
-    expect(find.text('참여 완료'), findsOneWidget);
-    expect(find.text('신청 수량 1개'), findsOneWidget);
-    expect(find.text('모집 마감'), findsOneWidget);
+    expect(find.text('나의 정산'), findsOneWidget);
+    expect(find.text('모집 마감'), findsWidgets);
   });
 
   testWidgets('does not submit when participation is cancelled', (

@@ -6,35 +6,65 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/api/api_exception.dart';
 import '../../core/api/dormn_api.dart';
 import '../../models/post.dart';
+import '../auth/login_page.dart';
 import '../chat/chat_room_list_page.dart';
 import '../mypage/mypage_page.dart';
+import '../mypage/purchase_history_page.dart';
 import 'post_create_page.dart';
 import 'post_detail_page.dart';
 
 const _blue = Color(0xFF3156D9);
 const _pageBackground = Color(0xFFF7F8FC);
 
+typedef FeedIdentity = ({String userId, String accessToken});
+typedef FeedIdentityProvider = FeedIdentity? Function();
+
 class PostListPage extends StatefulWidget {
-  const PostListPage({super.key});
+  const PostListPage({
+    this.api,
+    this.identityProvider,
+    this.identityChanges,
+    super.key,
+  });
+
+  final DormNApi? api;
+  final FeedIdentityProvider? identityProvider;
+  final Stream<FeedIdentity?>? identityChanges;
 
   @override
   State<PostListPage> createState() => _PostListPageState();
 }
 
 class _PostListPageState extends State<PostListPage> {
-  final _api = const DormNApi();
+  DormNApi get _api => widget.api ?? const DormNApi();
   List<Post> _posts = [];
   String? _roomNumber;
   bool? _dormVerified;
   String? _postsError;
   bool _isPostsLoading = true;
+  Set<int>? _joinedPostIds;
+  String? _participationError;
   int _selectedFilter = 0;
   String? _activeUserId;
   int _profileRequestVersion = 0;
   int _postsRequestVersion = 0;
+  int _participationRequestVersion = 0;
   StreamSubscription<AuthState>? _authSubscription;
+  StreamSubscription<FeedIdentity?>? _identitySubscription;
 
   SupabaseClient get _supabase => Supabase.instance.client;
+
+  FeedIdentity? _currentIdentity() {
+    final provider = widget.identityProvider;
+    if (provider != null) return provider();
+    try {
+      final session = _supabase.auth.currentSession;
+      if (session == null || session.accessToken.isEmpty) return null;
+      return (userId: session.user.id, accessToken: session.accessToken);
+    } catch (_) {
+      return null;
+    }
+  }
 
   @override
   void initState() {
@@ -42,46 +72,64 @@ class _PostListPageState extends State<PostListPage> {
     _listenToAuthState();
     _loadMyProfile();
     _loadPosts();
+    _loadMyParticipations(_currentIdentity());
   }
 
   void _listenToAuthState() {
+    final identityChanges = widget.identityChanges;
+    if (identityChanges != null) {
+      _identitySubscription = identityChanges.listen(_handleIdentityChange);
+      return;
+    }
+    if (widget.identityProvider != null) return;
     _authSubscription = _supabase.auth.onAuthStateChange.listen((state) {
-      if (!mounted) return;
       final session = state.session;
-      if (session == null) {
-        _profileRequestVersion += 1;
-        _activeUserId = null;
-        setState(() {
-          _roomNumber = null;
-          _dormVerified = null;
-        });
-        return;
-      }
-      if (_activeUserId != session.user.id) {
-        _profileRequestVersion += 1;
-        _activeUserId = session.user.id;
-        setState(() {
-          _roomNumber = null;
-          _dormVerified = null;
-        });
-        unawaited(_loadMyProfile());
-        unawaited(_loadPosts());
-      }
+      _handleIdentityChange(
+        session == null || session.accessToken.isEmpty
+            ? null
+            : (userId: session.user.id, accessToken: session.accessToken),
+      );
     });
   }
 
+  void _handleIdentityChange(FeedIdentity? identity) {
+    if (!mounted) return;
+    final nextUserId = identity?.userId;
+    if (_activeUserId == nextUserId &&
+        (identity != null || _joinedPostIds != null)) {
+      return;
+    }
+
+    _profileRequestVersion += 1;
+    _participationRequestVersion += 1;
+    _activeUserId = nextUserId;
+    setState(() {
+      _roomNumber = null;
+      _dormVerified = null;
+      _joinedPostIds = identity == null ? <int>{} : null;
+      _participationError = null;
+    });
+
+    if (identity == null) {
+      unawaited(_loadPosts());
+      return;
+    }
+    unawaited(_loadMyProfile());
+    unawaited(_loadPosts());
+    unawaited(_loadMyParticipations(identity));
+  }
+
   Future<void> _loadMyProfile() async {
-    final session = _supabase.auth.currentSession;
-    if (session == null) return;
+    final identity = _currentIdentity();
+    if (identity == null) return;
     final requestVersion = ++_profileRequestVersion;
-    final userId = session.user.id;
-    _activeUserId = userId;
+    _activeUserId = identity.userId;
 
     try {
-      final profile = await _api.getMyProfile(session.accessToken);
+      final profile = await _api.getMyProfile(identity.accessToken);
       if (!mounted ||
           requestVersion != _profileRequestVersion ||
-          _supabase.auth.currentUser?.id != userId) {
+          _currentIdentity()?.userId != identity.userId) {
         return;
       }
       setState(() {
@@ -96,6 +144,7 @@ class _PostListPageState extends State<PostListPage> {
   @override
   void dispose() {
     _authSubscription?.cancel();
+    _identitySubscription?.cancel();
     super.dispose();
   }
 
@@ -128,7 +177,85 @@ class _PostListPageState extends State<PostListPage> {
     }
   }
 
+  Future<void> _loadMyParticipations(FeedIdentity? identity) async {
+    if (!mounted) return;
+    final requestVersion = ++_participationRequestVersion;
+    if (identity == null) {
+      if (!mounted) return;
+      setState(() {
+        _joinedPostIds = <int>{};
+        _participationError = null;
+      });
+      return;
+    }
+
+    setState(() {
+      _joinedPostIds = null;
+      _participationError = null;
+    });
+    try {
+      final participations = await _api.getMyParticipations(
+        accessToken: identity.accessToken,
+      );
+      if (!mounted ||
+          requestVersion != _participationRequestVersion ||
+          _currentIdentity()?.userId != identity.userId) {
+        return;
+      }
+      setState(() {
+        _joinedPostIds = participations.map((item) => item.post.id).toSet();
+        _participationError = null;
+      });
+    } catch (error) {
+      if (!mounted ||
+          requestVersion != _participationRequestVersion ||
+          _currentIdentity()?.userId != identity.userId) {
+        return;
+      }
+      // Keep the state unknown. A failed request must never enable a duplicate join.
+      setState(() => _participationError = error.toString());
+    }
+  }
+
+  Future<void> _refreshFeed() async {
+    final identity = _currentIdentity();
+    await Future.wait([_loadPosts(), _loadMyParticipations(identity)]);
+  }
+
+  _PostAction _actionFor(Post post) {
+    final identity = _currentIdentity();
+    final isAuthor = identity?.userId == post.authorId;
+    final isJoined = _joinedPostIds?.contains(post.id) == true;
+
+    switch (post.status) {
+      case 'COMPLETED':
+      case 'CANCELLED':
+        return _PostAction.detail;
+      case 'RECRUITING':
+        if (isAuthor) return _PostAction.manage;
+        if (_joinedPostIds == null) return _PostAction.unknown;
+        return isJoined ? _PostAction.joined : _PostAction.join;
+      case 'CLOSED':
+      case 'ORDERED':
+      case 'ARRIVED':
+      case 'PICKUP':
+        if (isAuthor) return _PostAction.manage;
+        if (_joinedPostIds == null) return _PostAction.unknown;
+        return isJoined ? _PostAction.joined : _PostAction.detail;
+      default:
+        return _PostAction.detail;
+    }
+  }
+
   Future<void> _openPostCreate() async {
+    if (_roomNumber?.trim().isNotEmpty != true) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('공동구매를 등록하려면 먼저 호실을 등록해주세요.')),
+        );
+      return;
+    }
     if (_dormVerified != true) {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
@@ -162,6 +289,35 @@ class _PostListPageState extends State<PostListPage> {
     if (mounted) await _loadMyProfile();
   }
 
+  Future<void> _openParticipationHistory() async {
+    var identity = _currentIdentity();
+    if (identity == null) {
+      final signedIn = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => const LoginPage(returnAfterSignIn: true),
+        ),
+      );
+      if (!mounted || signedIn != true) return;
+      identity = _currentIdentity();
+      if (identity == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('로그인 상태를 확인하지 못했습니다. 다시 시도해주세요.')),
+        );
+        return;
+      }
+    }
+
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => PurchaseHistoryPage(
+          initialTab: PurchaseHistoryTab.participated,
+          api: _api,
+          accessTokenProvider: () => _currentIdentity()?.accessToken,
+        ),
+      ),
+    );
+  }
+
   List<Post> get _visiblePosts {
     final now = DateTime.now();
     if (_selectedFilter == 1) {
@@ -191,6 +347,7 @@ class _PostListPageState extends State<PostListPage> {
       bottomNavigationBar: NavigationBar(
         selectedIndex: 0,
         onDestinationSelected: (index) {
+          if (index == 1) _openParticipationHistory();
           if (index == 2) _openChat();
           if (index == 3) _openMypage();
         },
@@ -242,7 +399,7 @@ class _PostListPageState extends State<PostListPage> {
 
     final posts = _visiblePosts;
     return RefreshIndicator(
-      onRefresh: _loadPosts,
+      onRefresh: _refreshFeed,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 104),
@@ -255,6 +412,23 @@ class _PostListPageState extends State<PostListPage> {
             selectedFilter: _selectedFilter,
             onSelected: (filter) => setState(() => _selectedFilter = filter),
           ),
+          if (_participationError != null) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    '참여 상태를 확인하지 못했습니다. 다시 시도해 주세요.',
+                    style: TextStyle(color: Color(0xFF8A5A00), fontSize: 12),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => _loadMyParticipations(_currentIdentity()),
+                  child: const Text('다시 시도'),
+                ),
+              ],
+            ),
+          ],
           const SizedBox(height: 14),
           if (posts.isEmpty)
             const _EmptyFeed()
@@ -264,6 +438,7 @@ class _PostListPageState extends State<PostListPage> {
                 padding: const EdgeInsets.only(bottom: 12),
                 child: _PostCard(
                   post: post,
+                  action: _actionFor(post),
                   onTap: () => _openPostDetail(post),
                 ),
               ),
@@ -275,10 +450,12 @@ class _PostListPageState extends State<PostListPage> {
 
   Future<void> _openPostDetail(Post post) async {
     final result = await Navigator.of(context).push<Map<String, dynamic>>(
-      MaterialPageRoute(builder: (_) => PostDetailPage(postId: post.id)),
+      MaterialPageRoute(
+        builder: (_) => PostDetailPage(postId: post.id, api: _api),
+      ),
     );
     if (!mounted || result?['changed'] != true) return;
-    await _loadPosts();
+    await _refreshFeed();
   }
 }
 
@@ -432,15 +609,53 @@ class _FilterRow extends StatelessWidget {
   }
 }
 
+enum _PostAction { join, joined, manage, detail, unknown }
+
+extension on _PostAction {
+  String get label => switch (this) {
+    _PostAction.join => '참여하기',
+    _PostAction.joined => '참여완료',
+    _PostAction.manage => '관리하기',
+    _PostAction.detail => '상세보기',
+    _PostAction.unknown => '상태 확인 필요',
+  };
+}
+
 class _PostCard extends StatelessWidget {
-  const _PostCard({required this.post, required this.onTap});
+  const _PostCard({
+    required this.post,
+    required this.action,
+    required this.onTap,
+  });
 
   final Post post;
+  final _PostAction action;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final isRecruiting = post.status == 'RECRUITING';
+    final actionBackground = switch (action) {
+      _PostAction.join => _blue,
+      _PostAction.joined => const Color(0xFFE4F6E9),
+      _PostAction.manage => const Color(0xFFE5EAFE),
+      _PostAction.detail => const Color(0xFFF0F2F8),
+      _PostAction.unknown => const Color(0xFFFFF2D6),
+    };
+    final actionForeground = switch (action) {
+      _PostAction.join => Colors.white,
+      _PostAction.joined => const Color(0xFF23783E),
+      _PostAction.manage => _blue,
+      _PostAction.detail => const Color(0xFF4E5568),
+      _PostAction.unknown => const Color(0xFF8A5A00),
+    };
+    final actionIcon = switch (action) {
+      _PostAction.join => Icons.add_circle_outline,
+      _PostAction.joined => Icons.check_circle,
+      _PostAction.manage => Icons.tune,
+      _PostAction.detail => Icons.chevron_right,
+      _PostAction.unknown => Icons.help_outline,
+    };
     final statusColor = isRecruiting
         ? const Color(0xFF48D979)
         : const Color(0xFFF5B85B);
@@ -603,15 +818,22 @@ class _PostCard extends StatelessWidget {
                       vertical: 8,
                     ),
                     decoration: BoxDecoration(
-                      color: _blue,
+                      color: actionBackground,
                       borderRadius: BorderRadius.circular(8),
                     ),
-                    child: const Text(
-                      '참여하기  ›',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w700,
-                      ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(actionIcon, size: 15, color: actionForeground),
+                        const SizedBox(width: 4),
+                        Text(
+                          action.label,
+                          style: TextStyle(
+                            color: actionForeground,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],

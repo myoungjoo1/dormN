@@ -1,6 +1,6 @@
 import math
 import unittest
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timezone
 from unittest.mock import patch
 from uuid import UUID
 
@@ -10,39 +10,42 @@ from pydantic import ValidationError
 from app.routers.users import check_my_location
 from app.schemas.users import LocationCheckRequest
 from app.services.location_verification import (
-    LOCATION_STATUS_COMPLETED,
-    LOCATION_STATUS_IN_PROGRESS,
-    LOCATION_STATUS_OUT_OF_RANGE,
     LocationCheckRejected,
-    LocationProgress,
     LocationVerificationConfigurationError,
     LocationVerificationPolicy,
-    apply_location_check,
     get_location_verification_policy,
     haversine_distance_meters,
     is_verification_window_open,
     is_within_allowed_radius,
+    validate_location_check,
 )
 
 
 USER_ID = UUID("11111111-1111-1111-1111-111111111111")
 UTC_MIDNIGHT_KST = datetime(2026, 11, 23, 15, 0, tzinfo=timezone.utc)
-
-
 POLICY = LocationVerificationPolicy(
     latitude=37.5665,
     longitude=126.9780,
     radius_meters=100,
     max_accuracy_meters=30,
-    min_dwell_minutes=10,
-    min_checks=3,
-    min_check_interval_seconds=60,
 )
 
 
+def user_row(*, room_number="717-1", dorm_verified=False):
+    return {
+        "id": USER_ID,
+        "room_number": room_number,
+        "dorm_verified": dorm_verified,
+        "dorm_verified_at": (
+            datetime(2026, 11, 24, tzinfo=timezone.utc) if dorm_verified else None
+        ),
+        "created_at": datetime(2026, 11, 15, tzinfo=timezone.utc),
+    }
+
+
 class FakeCursor:
-    def __init__(self, row=None):
-        self.row = row
+    def __init__(self, rows):
+        self.rows = list(rows)
         self.calls = []
 
     def __enter__(self):
@@ -55,12 +58,12 @@ class FakeCursor:
         self.calls.append((query, params))
 
     def fetchone(self):
-        return self.row
+        return self.rows.pop(0) if self.rows else None
 
 
 class FakeConnection:
-    def __init__(self, row=None):
-        self.cursor_instance = FakeCursor(row)
+    def __init__(self, rows):
+        self.cursor_instance = FakeCursor(rows)
 
     def __enter__(self):
         return self
@@ -72,26 +75,23 @@ class FakeConnection:
         return self.cursor_instance
 
 
-def progress_row(current_date=date(2026, 11, 24), status="NOT_STARTED"):
-    return {
-        "verification_date": current_date,
-        "status": status,
-        "valid_check_count": 0,
-        "first_valid_at": None,
-        "last_valid_at": None,
-        "last_check_at": None,
-        "completed_at": None,
-    }
-
-
 class LocationPolicyTest(unittest.TestCase):
     def test_missing_policy_setting_fails_closed(self):
         with self.assertRaises(LocationVerificationConfigurationError):
-            get_location_verification_policy(
-                {"DORM_LOCATION_LATITUDE": "37.5"}
-            )
+            get_location_verification_policy({"DORM_LOCATION_LATITUDE": "37.5"})
 
-    def test_same_coordinate_is_inside(self):
+    def test_policy_uses_only_location_radius_and_accuracy_settings(self):
+        policy = get_location_verification_policy(
+            {
+                "DORM_LOCATION_LATITUDE": "37.5665",
+                "DORM_LOCATION_LONGITUDE": "126.9780",
+                "DORM_LOCATION_RADIUS_METERS": "100",
+                "DORM_LOCATION_MAX_ACCURACY_METERS": "30",
+            }
+        )
+        self.assertEqual(policy, POLICY)
+
+    def test_same_coordinate_is_inside_and_radius_boundary_is_inclusive(self):
         self.assertEqual(
             haversine_distance_meters(
                 POLICY.latitude,
@@ -101,11 +101,6 @@ class LocationPolicyTest(unittest.TestCase):
             ),
             0,
         )
-        self.assertTrue(
-            is_within_allowed_radius(POLICY.latitude, POLICY.longitude, POLICY)
-        )
-
-    def test_radius_boundary_is_inclusive(self):
         distance = haversine_distance_meters(
             POLICY.latitude,
             POLICY.longitude,
@@ -113,10 +108,7 @@ class LocationPolicyTest(unittest.TestCase):
             POLICY.longitude,
         )
         boundary_policy = LocationVerificationPolicy(
-            **{
-                **POLICY.__dict__,
-                "radius_meters": distance,
-            }
+            **{**POLICY.__dict__, "radius_meters": distance}
         )
         self.assertTrue(
             is_within_allowed_radius(
@@ -125,28 +117,62 @@ class LocationPolicyTest(unittest.TestCase):
                 boundary_policy,
             )
         )
-        outside_policy = LocationVerificationPolicy(
-            **{
-                **POLICY.__dict__,
-                "radius_meters": distance - 0.01,
-            }
-        )
         self.assertFalse(
-            is_within_allowed_radius(
-                POLICY.latitude + 0.001,
-                POLICY.longitude,
-                outside_policy,
-            )
+            is_within_allowed_radius(POLICY.latitude + 0.002, POLICY.longitude, POLICY)
         )
 
     def test_verification_window_uses_korea_time_start_inclusive_end_exclusive(self):
         before_start = datetime(2026, 11, 23, 14, 59, 59, tzinfo=timezone.utc)
-        at_start = datetime(2026, 11, 23, 15, 0, tzinfo=timezone.utc)
+        at_start = UTC_MIDNIGHT_KST
         at_end = datetime(2026, 11, 23, 18, 0, tzinfo=timezone.utc)
-
         self.assertFalse(is_verification_window_open(before_start))
         self.assertTrue(is_verification_window_open(at_start))
         self.assertFalse(is_verification_window_open(at_end))
+
+    def test_one_valid_measurement_is_sufficient(self):
+        validate_location_check(
+            latitude=POLICY.latitude,
+            longitude=POLICY.longitude,
+            accuracy_meters=10,
+            policy=POLICY,
+            now=UTC_MIDNIGHT_KST,
+        )
+
+    def test_outside_radius_is_rejected(self):
+        with self.assertRaises(LocationCheckRejected) as context:
+            validate_location_check(
+                latitude=POLICY.latitude + 0.01,
+                longitude=POLICY.longitude,
+                accuracy_meters=10,
+                policy=POLICY,
+                now=UTC_MIDNIGHT_KST,
+            )
+        self.assertEqual(context.exception.code, "LOCATION_OUTSIDE_DORM_RADIUS")
+
+    def test_inaccurate_measurement_is_rejected(self):
+        with self.assertRaises(LocationCheckRejected) as context:
+            validate_location_check(
+                latitude=POLICY.latitude,
+                longitude=POLICY.longitude,
+                accuracy_meters=31,
+                policy=POLICY,
+                now=UTC_MIDNIGHT_KST,
+            )
+        self.assertEqual(context.exception.code, "GPS_ACCURACY_TOO_LOW")
+
+    def test_measurement_outside_time_window_is_rejected(self):
+        with self.assertRaises(LocationCheckRejected) as context:
+            validate_location_check(
+                latitude=POLICY.latitude,
+                longitude=POLICY.longitude,
+                accuracy_meters=10,
+                policy=POLICY,
+                now=datetime(2026, 11, 23, 18, 0, tzinfo=timezone.utc),
+            )
+        self.assertEqual(
+            context.exception.code,
+            "LOCATION_VERIFICATION_TIME_WINDOW_CLOSED",
+        )
 
 
 class LocationRequestValidationTest(unittest.TestCase):
@@ -161,170 +187,99 @@ class LocationRequestValidationTest(unittest.TestCase):
                 LocationCheckRequest(**values)
 
 
-class LocationProgressTest(unittest.TestCase):
-    def test_minimum_checks_and_dwell_time_are_both_required(self):
-        progress = LocationProgress()
-        first = UTC_MIDNIGHT_KST
-        second = first + timedelta(minutes=5)
-        third = first + timedelta(minutes=10)
-
-        apply_location_check(
-            progress,
-            now=first,
-            policy=POLICY,
-            in_allowed_radius=True,
-        )
-        apply_location_check(
-            progress,
-            now=second,
-            policy=POLICY,
-            in_allowed_radius=True,
-        )
-        self.assertEqual(progress.status, LOCATION_STATUS_IN_PROGRESS)
-        self.assertEqual(progress.valid_check_count, 2)
-
-        apply_location_check(
-            progress,
-            now=third,
-            policy=POLICY,
-            in_allowed_radius=True,
-        )
-        self.assertEqual(progress.status, LOCATION_STATUS_COMPLETED)
-        self.assertEqual(progress.valid_check_count, 3)
-
-    def test_short_interval_repeated_check_is_rejected(self):
-        progress = LocationProgress()
-        apply_location_check(
-            progress,
-            now=UTC_MIDNIGHT_KST,
-            policy=POLICY,
-            in_allowed_radius=True,
-        )
-
-        with self.assertRaises(LocationCheckRejected) as context:
-            apply_location_check(
-                progress,
-                now=UTC_MIDNIGHT_KST + timedelta(seconds=30),
-                policy=POLICY,
-                in_allowed_radius=True,
-            )
-
-        self.assertEqual(context.exception.code, "LOCATION_CHECK_TOO_SOON")
-
-    def test_out_of_range_check_resets_valid_stay_progress(self):
-        progress = LocationProgress()
-        apply_location_check(
-            progress,
-            now=UTC_MIDNIGHT_KST,
-            policy=POLICY,
-            in_allowed_radius=True,
-        )
-        apply_location_check(
-            progress,
-            now=UTC_MIDNIGHT_KST + timedelta(minutes=1),
-            policy=POLICY,
-            in_allowed_radius=False,
-        )
-
-        self.assertEqual(progress.status, LOCATION_STATUS_OUT_OF_RANGE)
-        self.assertEqual(progress.valid_check_count, 0)
-        self.assertIsNone(progress.first_valid_at)
-        self.assertIsNone(progress.last_valid_at)
-
-    def test_completed_gps_progress_is_not_changed_by_later_check(self):
-        progress = LocationProgress()
-        progress.status = LOCATION_STATUS_COMPLETED
-        message = apply_location_check(
-            progress,
-            now=UTC_MIDNIGHT_KST,
-            policy=POLICY,
-            in_allowed_radius=False,
-        )
-
-        self.assertEqual(progress.status, LOCATION_STATUS_COMPLETED)
-        self.assertIn("complete", message)
-
-
 class LocationApiTest(unittest.TestCase):
-    def test_accuracy_failure_does_not_write_location_state(self):
-        connection = FakeConnection(progress_row())
-        request = LocationCheckRequest(
+    def _request(self, *, accuracy_meters=10):
+        return LocationCheckRequest(
             latitude=POLICY.latitude,
             longitude=POLICY.longitude,
-            accuracy_meters=31,
+            accuracy_meters=accuracy_meters,
         )
-        with patch(
-            "app.routers.users.get_location_verification_policy",
-            return_value=POLICY,
-        ), patch(
-            "app.routers.users._utc_now",
-            return_value=UTC_MIDNIGHT_KST,
-        ), patch(
+
+    def _patch_policy_and_time(self, now=UTC_MIDNIGHT_KST):
+        return (
+            patch(
+                "app.routers.users.get_location_verification_policy",
+                return_value=POLICY,
+            ),
+            patch("app.routers.users._utc_now", return_value=now),
+        )
+
+    def test_one_valid_request_immediately_updates_profile(self):
+        connection = FakeConnection([user_row(), user_row(dorm_verified=True)])
+        policy_patch, time_patch = self._patch_policy_and_time()
+        with policy_patch, time_patch, patch(
             "app.routers.users.get_connection",
             return_value=connection,
         ):
+            result = check_my_location(self._request(), USER_ID)
+
+        self.assertTrue(result["data"].dorm_verified)
+        queries = [query for query, _ in connection.cursor_instance.calls]
+        self.assertEqual(len(queries), 2)
+        self.assertIn("FOR UPDATE", queries[0])
+        self.assertIn("SET dorm_verified = TRUE", queries[1])
+        self.assertTrue(all("location_verifications" not in query for query in queries))
+        self.assertTrue(
+            all(params == (USER_ID,) for _, params in connection.cursor_instance.calls)
+        )
+
+    def test_accuracy_failure_does_not_touch_database(self):
+        policy_patch, time_patch = self._patch_policy_and_time()
+        with policy_patch, time_patch, patch(
+            "app.routers.users.get_connection"
+        ) as get_connection:
             with self.assertRaises(HTTPException) as context:
-                check_my_location(request, USER_ID)
+                check_my_location(self._request(accuracy_meters=31), USER_ID)
 
         self.assertEqual(context.exception.code, "GPS_ACCURACY_TOO_LOW")
-        self.assertEqual(connection.cursor_instance.calls, [])
+        get_connection.assert_not_called()
 
-    def test_duplicate_requests_use_conflict_and_row_lock_without_dorm_update(self):
-        connection = FakeConnection(progress_row())
+    def test_outside_radius_does_not_touch_database(self):
         request = LocationCheckRequest(
-            latitude=POLICY.latitude,
+            latitude=POLICY.latitude + 0.01,
             longitude=POLICY.longitude,
             accuracy_meters=10,
         )
-        with patch(
-            "app.routers.users.get_location_verification_policy",
-            return_value=POLICY,
-        ), patch(
-            "app.routers.users._utc_now",
-            return_value=UTC_MIDNIGHT_KST,
-        ), patch(
-            "app.routers.users.get_connection",
-            return_value=connection,
-        ):
-            result = check_my_location(request, USER_ID)
-
-        queries = [query for query, _ in connection.cursor_instance.calls]
-        self.assertTrue(
-            any("ON CONFLICT (user_id) DO NOTHING" in query for query in queries)
-        )
-        self.assertTrue(any("FOR UPDATE" in query for query in queries))
-        self.assertTrue(all("dorm_verified" not in query for query in queries))
-        self.assertEqual(result["data"].valid_check_count, 1)
-
-    def test_time_window_closure_marks_incomplete_progress_expired(self):
-        row = progress_row(status=LOCATION_STATUS_IN_PROGRESS)
-        connection = FakeConnection(row)
-        request = LocationCheckRequest(
-            latitude=POLICY.latitude,
-            longitude=POLICY.longitude,
-            accuracy_meters=10,
-        )
-        after_window = datetime(2026, 11, 23, 18, 0, tzinfo=timezone.utc)
-        with patch(
-            "app.routers.users.get_location_verification_policy",
-            return_value=POLICY,
-        ), patch(
-            "app.routers.users._utc_now",
-            return_value=after_window,
-        ), patch(
-            "app.routers.users.get_connection",
-            return_value=connection,
-        ):
+        policy_patch, time_patch = self._patch_policy_and_time()
+        with policy_patch, time_patch, patch(
+            "app.routers.users.get_connection"
+        ) as get_connection:
             with self.assertRaises(HTTPException) as context:
                 check_my_location(request, USER_ID)
+
+        self.assertEqual(context.exception.code, "LOCATION_OUTSIDE_DORM_RADIUS")
+        get_connection.assert_not_called()
+
+    def test_time_window_failure_does_not_touch_database(self):
+        policy_patch, time_patch = self._patch_policy_and_time(
+            datetime(2026, 11, 23, 18, 0, tzinfo=timezone.utc)
+        )
+        with policy_patch, time_patch, patch(
+            "app.routers.users.get_connection"
+        ) as get_connection:
+            with self.assertRaises(HTTPException) as context:
+                check_my_location(self._request(), USER_ID)
 
         self.assertEqual(
             context.exception.code,
             "LOCATION_VERIFICATION_TIME_WINDOW_CLOSED",
         )
-        self.assertTrue(
-            any("status = 'EXPIRED'" in query for query, _ in connection.cursor_instance.calls)
+        get_connection.assert_not_called()
+
+    def test_missing_room_does_not_mark_user_verified(self):
+        connection = FakeConnection(
+            [user_row(room_number=None, dorm_verified=True)]
         )
+        policy_patch, time_patch = self._patch_policy_and_time()
+        with policy_patch, time_patch, patch(
+            "app.routers.users.get_connection",
+            return_value=connection,
+        ):
+            with self.assertRaises(HTTPException) as context:
+                check_my_location(self._request(), USER_ID)
+
+        self.assertEqual(context.exception.code, "ROOM_NUMBER_REQUIRED")
+        self.assertEqual(len(connection.cursor_instance.calls), 1)
 
 
 if __name__ == "__main__":
