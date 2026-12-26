@@ -21,7 +21,10 @@ void main() {
   testWidgets('moves through steps and keeps entered values', (tester) async {
     await tester.pumpWidget(buildPage());
 
-    await tester.enterText(find.byKey(const ValueKey('product-name')), '테스트 상품');
+    await tester.enterText(
+      find.byKey(const ValueKey('product-name')),
+      '테스트 상품',
+    );
     tester.testTextInput.hide();
     await tester.pump();
     await tester.tap(find.text('다음'));
@@ -46,22 +49,33 @@ void main() {
     await tester.tap(find.byIcon(Icons.arrow_back_ios_new_rounded));
     await tester.pump();
     expect(
-      tester.widget<TextField>(find.byKey(const ValueKey('total-price'))).controller!.text,
+      tester
+          .widget<TextField>(find.byKey(const ValueKey('total-price')))
+          .controller!
+          .text,
       '10000',
     );
 
     await tester.tap(find.byIcon(Icons.arrow_back_ios_new_rounded));
     await tester.pump();
     expect(
-      tester.widget<TextField>(find.byKey(const ValueKey('product-name'))).controller!.text,
+      tester
+          .widget<TextField>(find.byKey(const ValueKey('product-name')))
+          .controller!
+          .text,
       '테스트 상품',
     );
   });
 
-  testWidgets('shows recruitment deadline validation on step three', (tester) async {
+  testWidgets('shows recruitment deadline validation on step three', (
+    tester,
+  ) async {
     await tester.pumpWidget(buildPage());
 
-    await tester.enterText(find.byKey(const ValueKey('product-name')), '테스트 상품');
+    await tester.enterText(
+      find.byKey(const ValueKey('product-name')),
+      '테스트 상품',
+    );
     tester.testTextInput.hide();
     await tester.pump();
     await tester.tap(find.text('다음'));
@@ -76,5 +90,27 @@ void main() {
     await tester.tap(find.text('최종 확인'));
     await tester.pumpAndSettle();
     expect(find.text('모집 마감 일시는 현재 시각 이후여야 합니다.'), findsOneWidget);
+  });
+
+  testWidgets('serving unit updates create labels and estimate', (
+    tester,
+  ) async {
+    await tester.pumpWidget(buildPage());
+
+    await tester.enterText(find.byKey(const ValueKey('product-name')), '마라탕');
+    tester.testTextInput.hide();
+    await tester.tap(find.text('다음'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('인분'));
+    await tester.enterText(find.byKey(const ValueKey('total-price')), '22900');
+    await tester.enterText(find.byKey(const ValueKey('total-quantity')), '3');
+    await tester.enterText(find.byKey(const ValueKey('host-quantity')), '1');
+    await tester.pump();
+
+    expect(find.text('전체 인분'), findsOneWidget);
+    expect(find.text('모집자 구매 인분'), findsOneWidget);
+    expect(find.text('예상 1인분당 가격'), findsOneWidget);
+    expect(find.text('7633원'), findsNWidgets(2));
+    expect(find.text('2인분'), findsOneWidget);
   });
 }

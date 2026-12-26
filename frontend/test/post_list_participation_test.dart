@@ -15,7 +15,12 @@ const _userA = 'user-a';
 const _userB = 'user-b';
 const _host = 'post-host';
 
-Post _post(int id, String status, {String authorId = _host}) => Post(
+Post _post(
+  int id,
+  String status, {
+  String authorId = _host,
+  DateTime? deadline,
+}) => Post(
   id: id,
   authorId: authorId,
   productName: 'Product $id',
@@ -24,7 +29,7 @@ Post _post(int id, String status, {String authorId = _host}) => Post(
   totalPrice: 12000,
   totalQuantity: 12,
   hostQuantity: 2,
-  deadline: DateTime.now().add(const Duration(hours: 3)),
+  deadline: deadline ?? DateTime.now().add(const Duration(hours: 3)),
   pickupLocation: 'Dorm lobby',
   shortfallPolicy: 'KEEP_BY_HOST',
   status: status,
@@ -168,6 +173,27 @@ void main() {
     expect(find.text('참여완료'), findsNothing);
     expect(find.text('관리하기'), findsNothing);
     expect(api.participationCalls, 0);
+  });
+
+  testWidgets('expired recruiting post no longer advertises participation', (
+    tester,
+  ) async {
+    final expired = _post(
+      1,
+      'RECRUITING',
+      deadline: DateTime.now().subtract(const Duration(minutes: 1)),
+    );
+    final api = _FeedApi(posts: [expired]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PostListPage(api: api, identityProvider: () => null),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('● 마감 처리 중'), findsOneWidget);
+    expect(find.text('참여하기'), findsNothing);
+    expect(find.text('상세보기'), findsOneWidget);
   });
 
   testWidgets('participation lookup failure remains unknown and can retry', (

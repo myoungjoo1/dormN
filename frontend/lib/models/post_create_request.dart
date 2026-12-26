@@ -14,6 +14,7 @@ class PostCreateRequest {
     this.productUrl,
     this.imageUploadId,
     required this.totalPrice,
+    this.quantityUnit = piece,
     required this.totalQuantity,
     required this.hostQuantity,
     required this.deadline,
@@ -23,11 +24,14 @@ class PostCreateRequest {
 
   static const keepByHost = 'KEEP_BY_HOST';
   static const cancelIfShort = 'CANCEL_IF_SHORT';
+  static const piece = 'PIECE';
+  static const serving = 'SERVING';
 
   final String productName;
   final String? productUrl;
   final String? imageUploadId;
   final int totalPrice;
+  final String quantityUnit;
   final int totalQuantity;
   final int hostQuantity;
   final DateTime deadline;
@@ -52,14 +56,14 @@ class PostCreateRequest {
   int get recruitmentQuantity => totalQuantity - hostQuantity;
 
   int get maximumHostShortfallAmount => totalPrice;
+  String get quantityUnitLabel => quantityUnit == serving ? '인분' : '개';
+  String get unitPriceLabel =>
+      quantityUnit == serving ? '예상 1인분당 가격' : '예상 개당 가격';
 
   void validate({DateTime? now}) {
     final trimmedProductName = productName.trim();
     if (trimmedProductName.isEmpty) {
-      throw const PostCreateValidationException(
-        'product_name',
-        '상품명을 입력해주세요.',
-      );
+      throw const PostCreateValidationException('product_name', '상품명을 입력해주세요.');
     }
     if (trimmedProductName.runes.length > 200) {
       throw const PostCreateValidationException(
@@ -71,7 +75,8 @@ class PostCreateRequest {
     final trimmedProductUrl = productUrl?.trim();
     if (trimmedProductUrl != null && trimmedProductUrl.isNotEmpty) {
       final uri = Uri.tryParse(trimmedProductUrl);
-      final isHttpUrl = uri != null &&
+      final isHttpUrl =
+          uri != null &&
           (uri.scheme == 'http' || uri.scheme == 'https') &&
           uri.host.isNotEmpty;
       if (!isHttpUrl) {
@@ -97,7 +102,14 @@ class PostCreateRequest {
     if (hostQuantity < 1 || hostQuantity > totalQuantity) {
       throw const PostCreateValidationException(
         'host_quantity',
-        '모집자 구매 수량은 1개 이상 전체 수량 이하여야 합니다.',
+        '모집자 구매 수량은 1 이상 전체 수량 이하여야 합니다.',
+      );
+    }
+
+    if (quantityUnit != piece && quantityUnit != serving) {
+      throw const PostCreateValidationException(
+        'quantity_unit',
+        '수량 단위를 선택해주세요.',
       );
     }
 
@@ -138,6 +150,7 @@ class PostCreateRequest {
       'product_url': _nullableTrim(productUrl),
       'image_upload_id': _nullableTrim(imageUploadId),
       'total_price': totalPrice,
+      'quantity_unit': quantityUnit,
       'total_quantity': totalQuantity,
       'host_quantity': hostQuantity,
       'deadline': deadline.toUtc().toIso8601String(),

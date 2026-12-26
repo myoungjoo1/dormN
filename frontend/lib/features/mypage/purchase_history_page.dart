@@ -16,6 +16,8 @@ enum PurchaseHistoryTab { hosted, participated }
 enum _HistoryFilter { all, recruiting, inProgress, completed, cancelled }
 
 class PurchaseHistoryPage extends StatefulWidget {
+  static const routeName = '/purchase-history';
+
   const PurchaseHistoryPage({
     required this.initialTab,
     this.api,
@@ -194,7 +196,20 @@ class _PurchaseHistoryPageState extends State<PurchaseHistoryPage>
   Future<void> _openParticipated(ParticipationHistory item) async {
     if (_isOpeningEntry) return;
     setState(() => _isOpeningEntry = true);
-    await _openPage(PostDetailPage(postId: item.post.id, api: _api));
+    await _openPage(
+      PostDetailPage(
+        postId: item.post.id,
+        api: _api,
+        onOpenParticipationHistory: () async {
+          Navigator.of(context).popUntil(
+            (route) =>
+                route.settings.name == PurchaseHistoryPage.routeName ||
+                route.isFirst,
+          );
+          if (mounted) await _loadHistory(showLoading: false);
+        },
+      ),
+    );
   }
 
   Future<void> _openPage(Widget page) async {
@@ -406,7 +421,7 @@ class _HistoryCard extends StatelessWidget {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          '${_formatNumber(unitPrice)}원 / 개',
+                          '${_formatNumber(unitPrice)}원 / ${post.quantityUnitLabel}',
                           style: const TextStyle(
                             color: _blue,
                             fontWeight: FontWeight.w800,
@@ -435,7 +450,7 @@ class _HistoryCard extends StatelessWidget {
               ),
               const SizedBox(height: 7),
               Text(
-                '${post.filledQuantity}/${post.totalQuantity}개 모집 · ${post.participantCount}명 참여',
+                '${post.filledQuantity}/${post.totalQuantity}${post.quantityUnitLabel} 모집 · ${post.participantCount}명 참여',
                 style: const TextStyle(
                   color: Color(0xFF526079),
                   fontSize: 12,
@@ -483,7 +498,7 @@ class _ParticipationSummary extends StatelessWidget {
       spacing: 8,
       runSpacing: 6,
       children: [
-        _InfoPill(label: '${item.quantity}개 참여'),
+        _InfoPill(label: '${item.quantity}${item.post.quantityUnitLabel} 참여'),
         _InfoPill(label: '확정 금액 $settlement'),
         _InfoPill(label: payment),
         _InfoPill(label: pickup),

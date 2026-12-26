@@ -35,7 +35,8 @@ class PostListPage extends StatefulWidget {
   State<PostListPage> createState() => _PostListPageState();
 }
 
-class _PostListPageState extends State<PostListPage> {
+class _PostListPageState extends State<PostListPage>
+    with WidgetsBindingObserver {
   DormNApi get _api => widget.api ?? const DormNApi();
   List<Post> _posts = [];
   String? _roomNumber;
@@ -51,6 +52,7 @@ class _PostListPageState extends State<PostListPage> {
   int _participationRequestVersion = 0;
   StreamSubscription<AuthState>? _authSubscription;
   StreamSubscription<FeedIdentity?>? _identitySubscription;
+  Timer? _deadlineRefreshTimer;
 
   SupabaseClient get _supabase => Supabase.instance.client;
 
@@ -69,6 +71,7 @@ class _PostListPageState extends State<PostListPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _listenToAuthState();
     _loadMyProfile();
     _loadPosts();
@@ -143,6 +146,8 @@ class _PostListPageState extends State<PostListPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _deadlineRefreshTimer?.cancel();
     _authSubscription?.cancel();
     _identitySubscription?.cancel();
     super.dispose();
@@ -162,19 +167,50 @@ class _PostListPageState extends State<PostListPage> {
         _isPostsLoading = false;
         _posts = posts;
       });
+      _scheduleDeadlineRefresh();
     } on ApiException catch (error) {
       if (!mounted || requestVersion != _postsRequestVersion) return;
       setState(() {
         _isPostsLoading = false;
         _postsError = error.message;
       });
+      _scheduleDeadlineRefresh();
     } catch (error) {
       if (!mounted || requestVersion != _postsRequestVersion) return;
       setState(() {
         _isPostsLoading = false;
         _postsError = '공동구매 목록 연결 실패\n$error';
       });
+      _scheduleDeadlineRefresh();
     }
+  }
+
+  void _scheduleDeadlineRefresh() {
+    _deadlineRefreshTimer?.cancel();
+    final now = DateTime.now();
+    final recruiting = _posts
+        .where((post) => post.status == 'RECRUITING')
+        .toList();
+    if (recruiting.isEmpty) return;
+
+    final expired = recruiting.where((post) => !post.deadline.isAfter(now));
+    final delay = expired.isNotEmpty
+        ? const Duration(seconds: 10)
+        : recruiting
+                  .map((post) => post.deadline)
+                  .reduce((a, b) => a.isBefore(b) ? a : b)
+                  .difference(now) +
+              const Duration(milliseconds: 100);
+    _deadlineRefreshTimer = Timer(delay, () {
+      if (!mounted) return;
+      setState(() {});
+      unawaited(_loadPosts());
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_refreshFeed());
   }
 
   Future<void> _loadMyParticipations(FeedIdentity? identity) async {
@@ -234,7 +270,10 @@ class _PostListPageState extends State<PostListPage> {
       case 'RECRUITING':
         if (isAuthor) return _PostAction.manage;
         if (_joinedPostIds == null) return _PostAction.unknown;
-        return isJoined ? _PostAction.joined : _PostAction.join;
+        if (isJoined) return _PostAction.joined;
+        return post.deadline.isAfter(DateTime.now())
+            ? _PostAction.join
+            : _PostAction.detail;
       case 'CLOSED':
       case 'ORDERED':
       case 'ARRIVED':
@@ -281,12 +320,14 @@ class _PostListPageState extends State<PostListPage> {
     await Navigator.of(
       context,
     ).push<void>(MaterialPageRoute(builder: (_) => const ChatRoomListPage()));
+    if (mounted) await _refreshFeed();
   }
 
   Future<void> _openMypage() async {
     await Navigator.of(context)
         .push<void>(MaterialPageRoute(builder: (_) => const MypagePage()));
     if (mounted) await _loadMyProfile();
+    if (mounted) await _refreshFeed();
   }
 
   Future<void> _openParticipationHistory() async {
@@ -309,6 +350,7 @@ class _PostListPageState extends State<PostListPage> {
 
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
+        settings: const RouteSettings(name: PurchaseHistoryPage.routeName),
         builder: (_) => PurchaseHistoryPage(
           initialTab: PurchaseHistoryTab.participated,
           api: _api,
@@ -316,6 +358,7 @@ class _PostListPageState extends State<PostListPage> {
         ),
       ),
     );
+    if (mounted) await _refreshFeed();
   }
 
   List<Post> get _visiblePosts {
@@ -449,13 +492,16 @@ class _PostListPageState extends State<PostListPage> {
   }
 
   Future<void> _openPostDetail(Post post) async {
-    final result = await Navigator.of(context).push<Map<String, dynamic>>(
+    await Navigator.of(context).push<Map<String, dynamic>>(
       MaterialPageRoute(
-        builder: (_) => PostDetailPage(postId: post.id, api: _api),
+        builder: (_) => PostDetailPage(
+          postId: post.id,
+          api: _api,
+          onOpenParticipationHistory: _openParticipationHistory,
+        ),
       ),
     );
-    if (!mounted || result?['changed'] != true) return;
-    await _refreshFeed();
+    if (mounted) await _refreshFeed();
   }
 }
 
@@ -634,7 +680,9 @@ class _PostCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isRecruiting = post.status == 'RECRUITING';
+    final isExpiredRecruiting =
+        post.status == 'RECRUITING' && !post.deadline.isAfter(DateTime.now());
+    final isRecruiting = post.status == 'RECRUITING' && !isExpiredRecruiting;
     final actionBackground = switch (action) {
       _PostAction.join => _blue,
       _PostAction.joined => const Color(0xFFE4F6E9),
@@ -711,7 +759,11 @@ class _PostCard extends StatelessWidget {
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Text(
-                      isRecruiting ? '● 모집중' : '● ${post.status}',
+                      isExpiredRecruiting
+                          ? '● 마감 처리 중'
+                          : isRecruiting
+                          ? '● 모집중'
+                          : '● ${post.status}',
                       style: const TextStyle(
                         color: Color(0xFF123824),
                         fontSize: 10,
@@ -776,7 +828,7 @@ class _PostCard extends StatelessWidget {
               Row(
                 children: [
                   Text(
-                    '${post.filledQuantity} / ${post.totalQuantity}개 참여',
+                    '${post.filledQuantity} / ${post.totalQuantity}${post.quantityUnitLabel} 참여',
                     style: const TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
@@ -804,7 +856,8 @@ class _PostCard extends StatelessWidget {
                 children: [
                   _SmallInfo(
                     icon: Icons.inventory_2_outlined,
-                    text: '${post.remainingQuantity}개 남음',
+                    text:
+                        '${post.remainingQuantity}${post.quantityUnitLabel} 남음',
                   ),
                   const SizedBox(width: 10),
                   _SmallInfo(

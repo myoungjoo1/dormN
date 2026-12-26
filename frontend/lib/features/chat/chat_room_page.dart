@@ -47,6 +47,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   List<ChatMessage> _messages = [];
   String? _currentUserId;
   String? _postStatus;
+  String? _quantityUnitLabel;
   String? _error;
   String? _statusError;
   bool _isLoading = true;
@@ -172,6 +173,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         final post = await _api.getPost(widget.room.postId!);
         if (!mounted || requestVersion != _loadRequestVersion) return;
         _postStatus = post.status;
+        _quantityUnitLabel = post.quantityUnitLabel;
       } on ApiException catch (error) {
         if (!mounted || requestVersion != _loadRequestVersion) return;
         _statusError = _errorMessage(error);
@@ -553,6 +555,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       if (!mounted) return;
       setState(() {
         _postStatus = post.status;
+        _quantityUnitLabel = post.quantityUnitLabel;
         _statusError = null;
       });
     } catch (_) {
@@ -797,6 +800,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                     _messages = [];
                     _currentUserId = null;
                     _postStatus = null;
+                    _quantityUnitLabel = null;
                     _isSending = false;
                     _isLoadingOlder = false;
                     _error = nextUserId == null
@@ -855,7 +859,11 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     final title = widget.room.isGroup
         ? widget.room.productName ?? '공동구매 채팅방'
         : widget.room.otherUserRoomNumber ?? '1:1 채팅';
-    final subtitle = widget.room.isGroup ? '공동구매 단체 채팅방' : '1:1 채팅방';
+    final subtitle = widget.room.isGroup
+        ? _quantityUnitLabel == null
+              ? '공동구매 단체 채팅방'
+              : '공동구매 단체 채팅방 · 수량 단위 $_quantityUnitLabel'
+        : '1:1 채팅방';
 
     return Scaffold(
       backgroundColor: _pageBackground,

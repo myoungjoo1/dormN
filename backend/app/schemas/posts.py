@@ -10,6 +10,7 @@ class PostCreateRequest(BaseModel):
     product_url: str | None = None
     image_upload_id: UUID | None = None
     total_price: int = Field(gt=0)
+    quantity_unit: Literal["PIECE", "SERVING"] = "PIECE"
     total_quantity: int = Field(gt=0)
     host_quantity: int = Field(ge=1)
     deadline: datetime
@@ -34,6 +35,7 @@ class PostResponse(BaseModel):
     product_url: str | None
     image_url: str | None
     total_price: int
+    quantity_unit: Literal["PIECE", "SERVING"] = "PIECE"
     total_quantity: int
     host_quantity: int
     deadline: datetime

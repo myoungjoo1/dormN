@@ -1,5 +1,7 @@
+import asyncio
 import os
 import unittest
+from contextlib import nullcontext
 from unittest.mock import ANY, call, patch
 from uuid import UUID
 
@@ -8,6 +10,7 @@ from app.services.recruitment import (
     finalize_recruitment,
     process_expired_recruitment_once,
 )
+from app.main import recruitment_scheduler
 
 
 class FakeCursor:
@@ -43,6 +46,9 @@ class FakeConnection:
 
     def cursor(self, row_factory=None):
         return self.cursor_instance
+
+    def transaction(self):
+        return nullcontext()
 
 
 def post_row(
@@ -82,17 +88,18 @@ class RecruitmentFinalizationTest(unittest.TestCase):
 
     def test_recruiting_post_stays_open_before_deadline_when_not_full(self):
         result, connection, create = self.call_finalize(
-            [post_row(), {"participant_quantity": 10}]
+            [post_row(), {"deadline_reached": False}, {"participant_quantity": 10}]
         )
 
         self.assertIsNone(result)
-        self.assertEqual(len(connection.cursor_instance.calls), 2)
+        self.assertEqual(len(connection.cursor_instance.calls), 3)
         create.assert_not_called()
 
     def test_keep_by_host_closes_and_takes_remaining_quantity_at_deadline(self):
         result, connection, create = self.call_finalize(
             [
                 post_row(deadline_reached=True),
+                {"deadline_reached": True},
                 {"participant_quantity": 10},
                 finalized_post("CLOSED", 14),
             ]
@@ -100,7 +107,7 @@ class RecruitmentFinalizationTest(unittest.TestCase):
 
         self.assertEqual(result["status"], "CLOSED")
         self.assertEqual(
-            connection.cursor_instance.calls[2][1],
+            connection.cursor_instance.calls[3][1],
             (14, "CLOSED", 10),
         )
         create.assert_called_once_with(connection, 10, 22900, 24)
@@ -112,6 +119,7 @@ class RecruitmentFinalizationTest(unittest.TestCase):
                     policy="CANCEL_IF_SHORT",
                     deadline_reached=True,
                 ),
+                {"deadline_reached": True},
                 {"participant_quantity": 10},
                 finalized_post("CANCELLED", 4),
             ]
@@ -119,7 +127,7 @@ class RecruitmentFinalizationTest(unittest.TestCase):
 
         self.assertEqual(result["status"], "CANCELLED")
         self.assertEqual(
-            connection.cursor_instance.calls[2][1],
+            connection.cursor_instance.calls[3][1],
             (4, "CANCELLED", 10),
         )
         create.assert_not_called()
@@ -128,6 +136,7 @@ class RecruitmentFinalizationTest(unittest.TestCase):
         connection = FakeConnection(
             [
                 post_row(deadline_reached=True),
+                {"deadline_reached": True},
                 {"participant_quantity": 10},
                 finalized_post("CLOSED", 14),
             ]
@@ -144,6 +153,7 @@ class RecruitmentFinalizationTest(unittest.TestCase):
         connection = FakeConnection(
             [
                 post_row(policy="CANCEL_IF_SHORT", deadline_reached=True),
+                {"deadline_reached": True},
                 {"participant_quantity": 10},
                 finalized_post("CANCELLED", 4),
             ]
@@ -158,6 +168,7 @@ class RecruitmentFinalizationTest(unittest.TestCase):
         connection = FakeConnection(
             [
                 post_row(deadline_reached=True),
+                {"deadline_reached": True},
                 {"participant_quantity": 10},
                 finalized_post("CLOSED", 14),
             ]
@@ -177,6 +188,7 @@ class RecruitmentFinalizationTest(unittest.TestCase):
         result, _, create = self.call_finalize(
             [
                 post_row(policy="CANCEL_IF_SHORT"),
+                {"deadline_reached": False},
                 {"participant_quantity": 20},
                 finalized_post("CLOSED", 4),
             ]
@@ -208,6 +220,47 @@ class RecruitmentFinalizationTest(unittest.TestCase):
                 call(connection, 11, event_sink=ANY),
             ],
         )
+        self.assertIn(
+            "clock_timestamp()",
+            connection.cursor_instance.calls[0][0],
+        )
+
+    def test_scheduler_continues_after_one_post_finalization_fails(self):
+        connection = FakeConnection([[(10,), (11,)]])
+
+        with patch(
+            "app.services.recruitment.get_connection",
+            return_value=connection,
+        ), patch(
+            "app.services.recruitment.finalize_recruitment",
+            side_effect=[RuntimeError("bad post"), None],
+        ) as finalize:
+            with self.assertLogs("app.services.recruitment", level="ERROR"):
+                result = process_expired_recruitment_once()
+
+        self.assertEqual(result, [])
+        self.assertEqual(finalize.call_count, 2)
+
+
+class RecruitmentSchedulerStartupTest(unittest.IsolatedAsyncioTestCase):
+    async def test_scheduler_runs_expired_pass_before_first_interval_sleep(self):
+        processed = []
+
+        def process_expired():
+            processed.append(True)
+            return []
+
+        async def stop_after_first_pass(_delay):
+            raise asyncio.CancelledError
+
+        with patch(
+            "app.main.process_expired_recruitment_once",
+            side_effect=process_expired,
+        ), patch("app.main.asyncio.sleep", side_effect=stop_after_first_pass):
+            with self.assertRaises(asyncio.CancelledError):
+                await recruitment_scheduler()
+
+        self.assertEqual(processed, [True])
 
 
 @unittest.skipUnless(

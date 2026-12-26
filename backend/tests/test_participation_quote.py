@@ -105,6 +105,14 @@ class ParticipationQuoteTest(unittest.TestCase):
 
         self.assertEqual(context.exception.code, "RECRUITMENT_DEADLINE_PASSED")
 
+    def test_quote_uses_database_wall_clock_for_deadline(self):
+        _, connection = self.call_quote(post_row())
+
+        self.assertIn(
+            "clock_timestamp()",
+            connection.cursor_instance.calls[0][0],
+        )
+
     def test_existing_participant_cannot_be_quoted_again(self):
         with self.assertRaises(HTTPException) as context:
             self.call_quote(post_row(already_joined=True))

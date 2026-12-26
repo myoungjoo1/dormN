@@ -1,7 +1,12 @@
+import logging
+
 from psycopg.rows import dict_row
 
 from app.database import get_connection
 from app.services.chat import create_group_system_message
+
+
+logger = logging.getLogger(__name__)
 
 
 def calculate_settlement_amount(
@@ -57,8 +62,7 @@ def finalize_recruitment(
                 total_price,
                 total_quantity,
                 host_quantity,
-                shortfall_policy,
-                deadline <= NOW() AS deadline_reached
+                shortfall_policy
             FROM posts
             WHERE id = %s
             FOR UPDATE
@@ -69,6 +73,18 @@ def finalize_recruitment(
 
         if post is None or post["status"] != "RECRUITING":
             return None
+
+        # Check the wall clock after the row lock is acquired. NOW() is fixed
+        # at transaction start and can be stale after waiting on another writer.
+        cursor.execute(
+            """
+            SELECT deadline <= clock_timestamp() AS deadline_reached
+            FROM posts
+            WHERE id = %s
+            """,
+            (post_id,),
+        )
+        deadline_reached = cursor.fetchone()["deadline_reached"]
 
         cursor.execute(
             """
@@ -84,7 +100,7 @@ def finalize_recruitment(
             == post["total_quantity"]
         )
 
-        if not post["deadline_reached"] and not is_full:
+        if not deadline_reached and not is_full:
             return None
 
         if post["shortfall_policy"] == "KEEP_BY_HOST":
@@ -140,7 +156,6 @@ def finalize_recruitment(
 
 
 def process_expired_recruitment_once():
-    # ponytail: one transaction per scheduler pass; split per post if batches grow.
     chat_events = []
     with get_connection() as conn:
         with conn.cursor() as cursor:
@@ -149,12 +164,28 @@ def process_expired_recruitment_once():
                 SELECT id
                 FROM posts
                 WHERE status = 'RECRUITING'
-                  AND deadline <= NOW()
+                  AND deadline <= clock_timestamp()
+                ORDER BY deadline, id
                 """
             )
             post_ids = [row[0] for row in cursor.fetchall()]
 
         for post_id in post_ids:
-            finalize_recruitment(conn, post_id, event_sink=chat_events)
+            post_events = []
+            try:
+                # A savepoint isolates a bad post so it cannot roll back the
+                # other expired posts selected in this scheduler pass.
+                with conn.transaction():
+                    finalize_recruitment(
+                        conn,
+                        post_id,
+                        event_sink=post_events,
+                    )
+                chat_events.extend(post_events)
+            except Exception:
+                logger.exception(
+                    "Recruitment finalization failed for post_id=%s",
+                    post_id,
+                )
 
     return chat_events

@@ -498,7 +498,7 @@ class ChatRoomTest(unittest.TestCase):
             )
         )
 
-    def test_direct_chat_reuses_existing_room(self):
+    def test_direct_chat_reuses_existing_room_without_product_name_column(self):
         connection = FakeConnection(
             fetchone_rows=[
                 verified_user(),
@@ -516,6 +516,16 @@ class ChatRoomTest(unittest.TestCase):
             result = create_direct_chat(TARGET_USER_ID, CURRENT_USER_ID)
 
         self.assertEqual(result["data"].id, 100)
+        self.assertIsNone(result["data"].product_name)
+        reuse_query = next(
+            query
+            for query, _ in connection.cursor_instance.calls
+            if "FOR UPDATE" in query
+        )
+        # FakeCursor does not execute SQL, so assert the fallback SELECT matches
+        # the actual chat_rooms schema and supplies the nullable response field.
+        self.assertIn("NULL::VARCHAR AS product_name", reuse_query)
+        self.assertNotIn("post_id, product_name", reuse_query)
         self.assertFalse(
             any(
                 "INSERT INTO public.chat_room_members" in query

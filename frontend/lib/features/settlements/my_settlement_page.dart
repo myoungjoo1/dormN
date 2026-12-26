@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -6,21 +8,36 @@ import '../../core/api/api_exception.dart';
 import '../../core/api/dormn_api.dart';
 import '../../models/post.dart';
 import '../../models/settlement.dart';
+import '../chat/chat_room_page.dart';
 
 const _blue = Color(0xFF3156D9);
 const _pageBackground = Color(0xFFF7F8FC);
 
 class MySettlementPage extends StatefulWidget {
-  const MySettlementPage({required this.postId, super.key});
+  const MySettlementPage({
+    required this.postId,
+    this.api,
+    this.accessTokenProvider,
+    this.currentUserIdProvider,
+    this.onOpenParticipationHistory,
+    this.connectChatWebSocket = true,
+    super.key,
+  });
 
   final int postId;
+  final DormNApi? api;
+  final String? Function()? accessTokenProvider;
+  final String? Function()? currentUserIdProvider;
+  final VoidCallback? onOpenParticipationHistory;
+  final bool connectChatWebSocket;
 
   @override
   State<MySettlementPage> createState() => _MySettlementPageState();
 }
 
-class _MySettlementPageState extends State<MySettlementPage> {
-  final _api = const DormNApi();
+class _MySettlementPageState extends State<MySettlementPage>
+    with WidgetsBindingObserver {
+  DormNApi get _api => widget.api ?? const DormNApi();
 
   Post? _post;
   Settlement? _settlement;
@@ -33,17 +50,44 @@ class _MySettlementPageState extends State<MySettlementPage> {
   bool _isLoading = true;
   bool _isSending = false;
   bool _isPickingUp = false;
+  bool _isOpeningHostChat = false;
   bool _hasChanges = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadData();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_loadData(showLoading: false));
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
   String? _accessToken() {
+    final provider = widget.accessTokenProvider;
+    if (provider != null) return provider();
     try {
       return Supabase.instance.client.auth.currentSession?.accessToken;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String? _currentUserId() {
+    final provider = widget.currentUserIdProvider;
+    if (provider != null) return provider();
+    try {
+      return Supabase.instance.client.auth.currentUser?.id;
     } catch (_) {
       return null;
     }
@@ -55,6 +99,8 @@ class _MySettlementPageState extends State<MySettlementPage> {
     String? fallbackNotice,
   }) async {
     if (!mounted) return;
+    final previousPaymentStatus = _settlement?.paymentStatus;
+    final previousPostStatus = _post?.status;
     setState(() {
       if (showLoading) _isLoading = true;
       _loadError = null;
@@ -120,6 +166,11 @@ class _MySettlementPageState extends State<MySettlementPage> {
         _account = account;
         _settlementMessage = settlementMessage;
         _accountMessage = accountMessage;
+        _hasChanges =
+            _hasChanges ||
+            (previousPaymentStatus != null &&
+                settlement?.paymentStatus != previousPaymentStatus) ||
+            (previousPostStatus != null && post.status != previousPostStatus);
         _isLoading = false;
       });
     } on ApiException catch (error) {
@@ -260,6 +311,7 @@ class _MySettlementPageState extends State<MySettlementPage> {
       setState(() {
         _settlement = sent;
         _isSending = false;
+        _hasChanges = true;
       });
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
@@ -301,7 +353,7 @@ class _MySettlementPageState extends State<MySettlementPage> {
         title: const Text('수령 완료 확인'),
         content: Text(
           '${post.productName}\n'
-          '수령 수량: ${settlement.quantity ?? 0}개\n\n'
+          '수령 수량: ${settlement.quantity ?? 0}${post.quantityUnitLabel}\n\n'
           '실제로 상품을 수령했나요?\n'
           '수령 완료 처리 후에는 취소할 수 없습니다.',
         ),
@@ -378,6 +430,55 @@ class _MySettlementPageState extends State<MySettlementPage> {
       if (mounted && _settlement?.pickupCompletedAt == null) {
         _showMessage('픽업 상태를 확인하지 못했습니다. 중복 요청하지 말고 새로고침해주세요.');
       }
+    }
+  }
+
+  Future<void> _openHostChat() async {
+    final post = _post;
+    final userId = _currentUserId();
+    final accessToken = _accessToken();
+    if (post == null || _isOpeningHostChat) return;
+    if (userId == null || accessToken == null || accessToken.isEmpty) {
+      _showMessage('모집자와 채팅하려면 로그인이 필요합니다.');
+      return;
+    }
+    if (post.authorId == userId) return;
+
+    setState(() => _isOpeningHostChat = true);
+    try {
+      final room = await _api.createDirectChat(
+        userId: post.authorId,
+        accessToken: accessToken,
+      );
+      if (!mounted) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => ChatRoomPage(
+            room: room,
+            currentUserId: userId,
+            api: _api,
+            connectWebSocket: widget.connectChatWebSocket,
+            sessionProvider: () {
+              final currentUserId = _currentUserId();
+              final currentAccessToken = _accessToken();
+              if (currentUserId == null ||
+                  currentAccessToken == null ||
+                  currentAccessToken.isEmpty) {
+                return null;
+              }
+              return (userId: currentUserId, accessToken: currentAccessToken);
+            },
+          ),
+        ),
+      );
+      if (!mounted) return;
+      await _loadData(showLoading: false);
+    } on ApiException {
+      if (mounted) _showMessage('모집자와 1:1 채팅을 열지 못했습니다. 다시 시도해주세요.');
+    } catch (_) {
+      if (mounted) _showMessage('모집자와 1:1 채팅을 열지 못했습니다. 다시 시도해주세요.');
+    } finally {
+      if (mounted) setState(() => _isOpeningHostChat = false);
     }
   }
 
@@ -539,6 +640,8 @@ class _MySettlementPageState extends State<MySettlementPage> {
         children: [
           _buildProductCard(post),
           const SizedBox(height: 12),
+          _buildNavigationActions(post),
+          const SizedBox(height: 12),
           if (_refreshNotice != null) ...[
             _Notice(icon: Icons.info_outline, text: _refreshNotice!),
             const SizedBox(height: 12),
@@ -560,6 +663,47 @@ class _MySettlementPageState extends State<MySettlementPage> {
             _buildPickupCard(post),
             const SizedBox(height: 12),
             _buildDetailCard(),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNavigationActions(Post post) {
+    final isAuthor = _currentUserId() == post.authorId;
+    if (isAuthor && widget.onOpenParticipationHistory == null) {
+      return const SizedBox.shrink();
+    }
+
+    return _Card(
+      child: Column(
+        children: [
+          if (!isAuthor)
+            SizedBox(
+              width: double.infinity,
+              height: 44,
+              child: OutlinedButton.icon(
+                onPressed: _isOpeningHostChat ? null : _openHostChat,
+                icon: _isOpeningHostChat
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.chat_bubble_outline_rounded),
+                label: Text(_isOpeningHostChat ? '채팅방 여는 중...' : '모집자와 1:1 채팅'),
+              ),
+            ),
+          if (widget.onOpenParticipationHistory != null) ...[
+            if (!isAuthor) const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              height: 44,
+              child: TextButton.icon(
+                onPressed: widget.onOpenParticipationHistory,
+                icon: const Icon(Icons.receipt_long_outlined),
+                label: const Text('참여내역으로 돌아가기'),
+              ),
+            ),
           ],
         ],
       ),
@@ -652,7 +796,7 @@ class _MySettlementPageState extends State<MySettlementPage> {
           ),
           const SizedBox(height: 5),
           Text(
-            '${settlement.quantity ?? 0}개 참여 · $_statusLabel',
+            '${settlement.quantity ?? 0}${_post?.quantityUnitLabel ?? '개'} 참여 · $_statusLabel',
             style: const TextStyle(color: Colors.white70, fontSize: 12),
           ),
         ],
@@ -772,7 +916,10 @@ class _MySettlementPageState extends State<MySettlementPage> {
           const SizedBox(height: 12),
           _InfoRow(label: '거래 상태', value: _postStatusLabel(status)),
           _InfoRow(label: '픽업 장소', value: post.pickupLocation),
-          _InfoRow(label: '수령 수량', value: '${settlement.quantity ?? 0}개'),
+          _InfoRow(
+            label: '수령 수량',
+            value: '${settlement.quantity ?? 0}${post.quantityUnitLabel}',
+          ),
           _InfoRow(
             label: '수령 상태',
             value: pickupCompletedAt == null ? '미수령' : '수령 완료',
@@ -831,10 +978,7 @@ class _MySettlementPageState extends State<MySettlementPage> {
       child: Column(
         children: [
           _InfoRow(label: '정산 ID', value: '#${settlement.id}'),
-          _InfoRow(
-            label: '참여 ID',
-            value: '#${settlement.participationId}',
-          ),
+          _InfoRow(label: '참여 ID', value: '#${settlement.participationId}'),
           _InfoRow(label: '송금 시각', value: _dateText(settlement.sentAt)),
           _InfoRow(label: '입금 확인 시각', value: _dateText(settlement.confirmedAt)),
         ],
@@ -846,6 +990,8 @@ class _MySettlementPageState extends State<MySettlementPage> {
     final settlement = _settlement!;
     final isUnpaid = settlement.paymentStatus == 'UNPAID';
     final isConfirmed = settlement.paymentStatus == 'CONFIRMED';
+    final isCancelled =
+        _post != null && _displayPostStatus(_post!) == 'CANCELLED';
     return SafeArea(
       top: false,
       child: Container(
@@ -860,7 +1006,12 @@ class _MySettlementPageState extends State<MySettlementPage> {
             ),
           ],
         ),
-        child: isUnpaid
+        child: isCancelled
+            ? const SizedBox(
+                height: 48,
+                child: Center(child: Text('취소된 거래입니다. 송금할 필요가 없습니다.')),
+              )
+            : isUnpaid
             ? SizedBox(
                 width: double.infinity,
                 height: 48,
@@ -890,12 +1041,15 @@ class _MySettlementPageState extends State<MySettlementPage> {
                         ),
                 ),
               )
-            : Center(
-                child: Text(
-                  isConfirmed ? '정산이 완료되었습니다.' : '모집자의 입금 확인을 기다리는 중입니다.',
-                  style: TextStyle(
-                    color: isConfirmed ? _blue : const Color(0xFF697386),
-                    fontWeight: FontWeight.w700,
+            : SizedBox(
+                height: 48,
+                child: Center(
+                  child: Text(
+                    isConfirmed ? '정산이 완료되었습니다.' : '모집자의 입금 확인을 기다리는 중입니다.',
+                    style: TextStyle(
+                      color: isConfirmed ? _blue : const Color(0xFF697386),
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
               ),

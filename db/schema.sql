@@ -31,6 +31,7 @@ CREATE TABLE public.posts (
     product_url TEXT,
     image_url TEXT,
     total_price INTEGER NOT NULL,
+    quantity_unit VARCHAR(10) NOT NULL DEFAULT 'PIECE',
     total_quantity INTEGER NOT NULL,
     host_quantity INTEGER NOT NULL,
     deadline TIMESTAMPTZ NOT NULL,
@@ -42,6 +43,8 @@ CREATE TABLE public.posts (
     CONSTRAINT posts_author_id_fkey FOREIGN KEY (author_id)
         REFERENCES public.users(id) ON DELETE RESTRICT,
     CONSTRAINT posts_total_price_check CHECK (total_price > 0),
+    CONSTRAINT posts_quantity_unit_check
+        CHECK (quantity_unit IN ('PIECE', 'SERVING')),
     CONSTRAINT posts_total_quantity_check CHECK (total_quantity > 0),
     CONSTRAINT posts_host_quantity_check CHECK (host_quantity >= 1),
     CONSTRAINT posts_check CHECK (host_quantity <= total_quantity),

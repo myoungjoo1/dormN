@@ -48,7 +48,7 @@ class FakeConnection:
         return self.cursor_instance
 
 
-def post_row(image_url=None):
+def post_row(image_url=None, quantity_unit="PIECE"):
     return {
         "id": 10,
         "author_id": AUTHOR_ID,
@@ -56,6 +56,7 @@ def post_row(image_url=None):
         "product_url": None,
         "image_url": image_url,
         "total_price": 22900,
+        "quantity_unit": quantity_unit,
         "total_quantity": 24,
         "host_quantity": 4,
         "deadline": datetime(2026, 11, 20, tzinfo=timezone.utc),
@@ -70,7 +71,7 @@ def post_row(image_url=None):
     }
 
 
-def created_post_row(image_url=None):
+def created_post_row(image_url=None, quantity_unit="PIECE"):
     return (
         10,
         AUTHOR_ID,
@@ -78,6 +79,7 @@ def created_post_row(image_url=None):
         "https://shop.example/items/1",
         image_url,
         22900,
+        quantity_unit,
         24,
         4,
         datetime(2026, 11, 20, tzinfo=timezone.utc),
@@ -148,6 +150,25 @@ class PostRecruitmentResponseTest(unittest.TestCase):
         self.assertIsNone(connection.cursor_instance.calls[0][1][3])
         self.assertIsNone(result["data"]["image_url"])
 
+    def test_create_post_persists_serving_unit(self):
+        connection = FakeConnection([created_post_row(quantity_unit="SERVING")])
+        post = PostCreateRequest(
+            product_name="마라탕",
+            total_price=22900,
+            quantity_unit="SERVING",
+            total_quantity=3,
+            host_quantity=1,
+            deadline=datetime(2030, 1, 1, tzinfo=timezone.utc),
+            pickup_location="기숙사 로비",
+            shortfall_policy="KEEP_BY_HOST",
+        )
+
+        with patch("app.routers.posts.get_connection", return_value=connection):
+            result = create_post(post, AUTHOR_ID)
+
+        self.assertEqual(connection.cursor_instance.calls[0][1][5], "SERVING")
+        self.assertEqual(result["data"]["quantity_unit"], "SERVING")
+
     def test_post_list_includes_recruitment_summary(self):
         connection = FakeConnection([post_row()])
 
@@ -155,6 +176,7 @@ class PostRecruitmentResponseTest(unittest.TestCase):
             post = get_posts()["data"][0]
 
         self.assertEqual(post.author_room_number, "717-1")
+        self.assertEqual(post.quantity_unit, "PIECE")
         self.assertEqual(post.joined_quantity, 10)
         self.assertEqual(post.remaining_quantity, 10)
         self.assertEqual(post.participant_count, 2)
@@ -166,6 +188,7 @@ class PostRecruitmentResponseTest(unittest.TestCase):
             post = get_post(10)["data"]
 
         self.assertEqual(post.remaining_quantity, 10)
+        self.assertEqual(post.quantity_unit, "PIECE")
         self.assertEqual(connection.cursor_instance.calls[0][1], (10,))
 
     def test_post_list_preserves_image_url(self):
@@ -193,6 +216,64 @@ class PostRecruitmentResponseTest(unittest.TestCase):
 
         self.assertEqual(context.exception.status_code, 404)
         self.assertEqual(context.exception.code, "POST_NOT_FOUND")
+
+    def test_serving_unit_is_returned_by_list_and_detail(self):
+        list_connection = FakeConnection([post_row(quantity_unit="SERVING")])
+        detail_connection = FakeConnection([post_row(quantity_unit="SERVING")])
+
+        with patch("app.routers.posts.get_connection", return_value=list_connection):
+            listed = get_posts()["data"][0]
+        with patch("app.routers.posts.get_connection", return_value=detail_connection):
+            detailed = get_post(10)["data"]
+
+        self.assertEqual(listed.quantity_unit, "SERVING")
+        self.assertEqual(detailed.quantity_unit, "SERVING")
+
+    def test_post_create_request_accepts_serving_unit(self):
+        post = PostCreateRequest(
+            product_name="마라탕",
+            total_price=22900,
+            quantity_unit="SERVING",
+            total_quantity=3,
+            host_quantity=1,
+            deadline=datetime(2030, 1, 1, tzinfo=timezone.utc),
+            pickup_location="기숙사 로비",
+            shortfall_policy="KEEP_BY_HOST",
+        )
+
+        self.assertEqual(post.quantity_unit, "SERVING")
+
+    def test_post_create_request_rejects_unknown_unit(self):
+        with self.assertRaises(Exception):
+            PostCreateRequest(
+                product_name="마라탕",
+                total_price=22900,
+                quantity_unit="BOWL",
+                total_quantity=3,
+                host_quantity=1,
+                deadline=datetime(2030, 1, 1, tzinfo=timezone.utc),
+                pickup_location="기숙사 로비",
+                shortfall_policy="KEEP_BY_HOST",
+            )
+
+    def test_kst_deadline_is_an_aware_instant(self):
+        post = PostCreateRequest.model_validate(
+            {
+                "product_name": "마라탕",
+                "total_price": 22900,
+                "quantity_unit": "SERVING",
+                "total_quantity": 3,
+                "host_quantity": 1,
+                "deadline": "2026-12-27T01:00:00+09:00",
+                "pickup_location": "기숙사 로비",
+                "shortfall_policy": "KEEP_BY_HOST",
+            }
+        )
+
+        self.assertEqual(
+            post.deadline.astimezone(timezone.utc),
+            datetime(2026, 12, 26, 16, 0, tzinfo=timezone.utc),
+        )
 
 
 if __name__ == "__main__":

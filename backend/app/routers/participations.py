@@ -98,7 +98,7 @@ def quote_participation(
                     p.total_price,
                     p.total_quantity,
                     p.host_quantity,
-                    p.deadline <= NOW() AS deadline_expired,
+                    p.deadline <= clock_timestamp() AS deadline_expired,
                     EXISTS (
                         SELECT 1
                         FROM public.participations AS own_participation
@@ -176,7 +176,7 @@ def join_post(
                     deadline,
                     total_quantity,
                     host_quantity,
-                    deadline <= NOW() AS deadline_expired
+                    deadline <= clock_timestamp() AS deadline_expired
                 FROM posts
                 WHERE id = %s
                 FOR UPDATE
@@ -184,6 +184,19 @@ def join_post(
                 (post_id,),
             )
             post = cursor.fetchone()
+
+            # Re-evaluate after FOR UPDATE returns: the first statement can
+            # wait on a concurrent join/finalization lock across the deadline.
+            if post is not None and post["status"] == "RECRUITING":
+                cursor.execute(
+                    """
+                    SELECT deadline <= clock_timestamp() AS deadline_expired
+                    FROM posts
+                    WHERE id = %s
+                    """,
+                    (post_id,),
+                )
+                post["deadline_expired"] = cursor.fetchone()["deadline_expired"]
 
             _validate_post_for_participation(post, current_user_id)
 
@@ -232,12 +245,22 @@ def join_post(
             cursor.execute(
                 """
                 INSERT INTO participations (post_id, user_id, quantity)
-                VALUES (%s, %s, %s)
+                SELECT p.id, %s, %s
+                FROM posts AS p
+                WHERE p.id = %s
+                  AND p.status = 'RECRUITING'
+                  AND p.deadline > clock_timestamp()
                 RETURNING id, post_id, user_id, quantity, created_at
                 """,
-                (post_id, current_user_id, participation.quantity),
+                (current_user_id, participation.quantity, post_id),
             )
             row = cursor.fetchone()
+            if row is None:
+                raise ApiException(
+                    409,
+                    "RECRUITMENT_DEADLINE_PASSED",
+                    "Post recruitment deadline has passed",
+                )
 
         finalize_recruitment(conn, post_id, event_sink=chat_events)
 

@@ -6,6 +6,7 @@ class Post {
     required this.productUrl,
     required this.imageUrl,
     required this.totalPrice,
+    this.quantityUnit = 'PIECE',
     required this.totalQuantity,
     required this.hostQuantity,
     required this.deadline,
@@ -25,6 +26,7 @@ class Post {
   final String? productUrl;
   final String? imageUrl;
   final int totalPrice;
+  final String quantityUnit;
   final int totalQuantity;
   final int hostQuantity;
   final DateTime deadline;
@@ -38,6 +40,9 @@ class Post {
   final int participantCount;
 
   int get filledQuantity => totalQuantity - remainingQuantity;
+  String get quantityUnitLabel => quantityUnit == 'SERVING' ? '인분' : '개';
+  String get unitPriceLabel =>
+      quantityUnit == 'SERVING' ? '예상 1인분당 가격' : '예상 개당 가격';
 
   factory Post.fromJson(Map<String, dynamic> json) {
     return Post(
@@ -47,6 +52,7 @@ class Post {
       productUrl: json['product_url'] as String?,
       imageUrl: json['image_url'] as String?,
       totalPrice: json['total_price'] as int,
+      quantityUnit: json['quantity_unit'] as String? ?? 'PIECE',
       totalQuantity: json['total_quantity'] as int,
       hostQuantity: json['host_quantity'] as int,
       deadline: DateTime.parse(json['deadline'] as String),

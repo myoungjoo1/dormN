@@ -538,7 +538,8 @@ def create_direct_chat(
             else:
                 cursor.execute(
                     """
-                    SELECT id, room_type, post_id, product_name,
+                    SELECT id, room_type, post_id,
+                           NULL::VARCHAR AS product_name,
                            dm_user_a, dm_user_b,
                            NULL::VARCHAR AS dm_room_a,
                            NULL::VARCHAR AS dm_room_b,
@@ -559,7 +560,6 @@ def create_direct_chat(
                     "CHAT_ROOM_UNAVAILABLE",
                     "Chat room is temporarily unavailable",
                 )
-
             response = _room_response(
                 {
                     **room,

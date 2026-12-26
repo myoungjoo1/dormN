@@ -61,6 +61,7 @@ class _PostCreatePageState extends State<PostCreatePage> {
   int _step = 0;
   bool _showReview = false;
   String _shortfallPolicy = PostCreateRequest.keepByHost;
+  String _quantityUnit = PostCreateRequest.piece;
   DateTime? _deadline;
   XFile? _selectedImage;
   String? _imageUploadId;
@@ -99,6 +100,7 @@ class _PostCreatePageState extends State<PostCreatePage> {
       totalPrice: usesStepTwoValues
           ? int.tryParse(_totalPriceController.text.trim()) ?? 0
           : 1,
+      quantityUnit: _quantityUnit,
       totalQuantity: usesStepTwoValues
           ? int.tryParse(_totalQuantityController.text.trim()) ?? 0
           : 1,
@@ -632,6 +634,7 @@ class _PostCreatePageState extends State<PostCreatePage> {
 
   Widget _buildConditionStep() {
     final draft = _draftRequest();
+    final unitLabel = draft.quantityUnitLabel;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -640,6 +643,29 @@ class _PostCreatePageState extends State<PostCreatePage> {
           subtitle: '전체 금액과 수량을 기준으로 예상 부담 금액을 계산해요.',
         ),
         const SizedBox(height: 22),
+        const Text(
+          '수량 단위',
+          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          children: [
+            ChoiceChip(
+              label: const Text('개'),
+              selected: _quantityUnit == PostCreateRequest.piece,
+              onSelected: (_) =>
+                  setState(() => _quantityUnit = PostCreateRequest.piece),
+            ),
+            ChoiceChip(
+              label: const Text('인분'),
+              selected: _quantityUnit == PostCreateRequest.serving,
+              onSelected: (_) =>
+                  setState(() => _quantityUnit = PostCreateRequest.serving),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
         _InputField(
           fieldKey: const ValueKey('total-price'),
           controller: _totalPriceController,
@@ -655,9 +681,9 @@ class _PostCreatePageState extends State<PostCreatePage> {
         _InputField(
           fieldKey: const ValueKey('total-quantity'),
           controller: _totalQuantityController,
-          label: '전체 상품 수량',
+          label: unitLabel == '인분' ? '전체 인분' : '전체 상품 수량',
           hintText: '예: 24',
-          suffixText: '개',
+          suffixText: unitLabel,
           keyboardType: TextInputType.number,
           textInputAction: TextInputAction.next,
           errorText: _errors['total_quantity'],
@@ -667,9 +693,9 @@ class _PostCreatePageState extends State<PostCreatePage> {
         _InputField(
           fieldKey: const ValueKey('host-quantity'),
           controller: _hostQuantityController,
-          label: '모집자 본인 구매 수량',
+          label: unitLabel == '인분' ? '모집자 구매 인분' : '모집자 본인 구매 수량',
           hintText: '예: 4',
-          suffixText: '개',
+          suffixText: unitLabel,
           keyboardType: TextInputType.number,
           textInputAction: TextInputAction.done,
           errorText: _errors['host_quantity'],
@@ -815,13 +841,19 @@ class _PostCreatePageState extends State<PostCreatePage> {
             _ReviewRow(label: '상품명', value: _productNameController.text.trim()),
             _ReviewRow(label: '전체 구매 가격', value: '${request.totalPrice}원'),
             _ReviewRow(
-              label: '예상 개당 가격',
+              label: request.unitPriceLabel,
               value: '${request.estimatedUnitPrice.round()}원',
             ),
-            _ReviewRow(label: '본인 구매 수량', value: '${request.hostQuantity}개'),
+            _ReviewRow(
+              label: request.quantityUnit == PostCreateRequest.serving
+                  ? '모집자 구매 인분'
+                  : '본인 구매 수량',
+              value: '${request.hostQuantity}${request.quantityUnitLabel}',
+            ),
             _ReviewRow(
               label: '모집 수량',
-              value: '${request.recruitmentQuantity}개',
+              value:
+                  '${request.recruitmentQuantity}${request.quantityUnitLabel}',
             ),
             _ReviewRow(
               label: '모집 마감',
@@ -1000,7 +1032,7 @@ class _EstimateCard extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           _EstimateRow(
-            label: '예상 개당 가격',
+            label: request.unitPriceLabel,
             value: '${request.estimatedUnitPrice.round()}원',
           ),
           _EstimateRow(
@@ -1009,7 +1041,7 @@ class _EstimateCard extends StatelessWidget {
           ),
           _EstimateRow(
             label: '모집할 수량',
-            value: '${request.recruitmentQuantity}개',
+            value: '${request.recruitmentQuantity}${request.quantityUnitLabel}',
           ),
         ],
       ),

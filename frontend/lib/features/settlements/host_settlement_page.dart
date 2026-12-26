@@ -880,24 +880,18 @@ class _HostSettlementPageState extends State<HostSettlementPage> {
               Expanded(
                 child: _Metric(
                   label: '전체 구매 수량',
-                  value: '${post.totalQuantity}개',
+                  value: '${post.totalQuantity}${post.quantityUnitLabel}',
                 ),
               ),
             ],
           ),
           const Divider(height: 26),
-          _InfoRow(
-            label: '참여자 수',
-            value: '${summary.participants.length}명',
-          ),
+          _InfoRow(label: '참여자 수', value: '${summary.participants.length}명'),
           _InfoRow(
             label: '참여자 정산 합계',
             value: '${summary.participantTotalAmount}원',
           ),
-          _InfoRow(
-            label: '모집자 부담 금액',
-            value: '${summary.hostAmount}원',
-          ),
+          _InfoRow(label: '모집자 부담 금액', value: '${summary.hostAmount}원'),
           const SizedBox(height: 10),
           Row(
             children: [
@@ -1056,6 +1050,7 @@ class _HostSettlementPageState extends State<HostSettlementPage> {
   }
 
   Widget _buildParticipantTile(HostSettlementParticipant participant) {
+    final quantityUnitLabel = _post?.quantityUnitLabel ?? '개';
     final settlementId = participant.settlementId;
     final isCancelled = _summary!.status == 'CANCELLED';
     final isConfirming =
@@ -1097,7 +1092,7 @@ class _HostSettlementPageState extends State<HostSettlementPage> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '${participant.quantity}개 · $amountText',
+                  '${participant.quantity}$quantityUnitLabel · $amountText',
                   style: const TextStyle(
                     color: Color(0xFF697386),
                     fontSize: 12,
@@ -1204,6 +1199,7 @@ class _HostSettlementPageState extends State<HostSettlementPage> {
   }
 
   Widget _buildPickupParticipantTile(PickupParticipant participant) {
+    final quantityUnitLabel = _post?.quantityUnitLabel ?? '개';
     final completed = participant.pickupCompletedAt != null;
     return Container(
       margin: const EdgeInsets.only(top: 8),
@@ -1231,7 +1227,7 @@ class _HostSettlementPageState extends State<HostSettlementPage> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '${participant.quantity}개 · ${completed ? '수령 완료' : '수령 대기'}',
+                  '${participant.quantity}$quantityUnitLabel · ${completed ? '수령 완료' : '수령 대기'}',
                   style: const TextStyle(
                     color: Color(0xFF697386),
                     fontSize: 12,

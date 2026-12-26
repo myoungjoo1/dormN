@@ -19,6 +19,96 @@ FIRST_USER_ID = UUID("22222222-2222-2222-2222-222222222222")
 SECOND_USER_ID = UUID("33333333-3333-3333-3333-333333333333")
 
 
+class JoinDeadlineCursor:
+    def __init__(self, rows):
+        self.rows = list(rows)
+        self.calls = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def execute(self, query, params=None):
+        self.calls.append((query, params))
+
+    def fetchone(self):
+        return self.rows.pop(0) if self.rows else None
+
+
+class JoinDeadlineConnection:
+    def __init__(self, rows):
+        self.cursor_instance = JoinDeadlineCursor(rows)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def cursor(self, row_factory=None):
+        return self.cursor_instance
+
+
+class ParticipationDeadlineTest(unittest.TestCase):
+    def post_row(self, deadline_expired=False):
+        return {
+            "id": 1,
+            "author_id": HOST_USER_ID,
+            "status": "RECRUITING",
+            "deadline": None,
+            "total_quantity": 7,
+            "host_quantity": 4,
+            "deadline_expired": deadline_expired,
+        }
+
+    def test_join_checks_deadline_again_after_waiting_for_post_lock(self):
+        connection = JoinDeadlineConnection(
+            [self.post_row(), {"deadline_expired": True}]
+        )
+        with patch(
+            "app.routers.participations.get_connection",
+            return_value=connection,
+        ):
+            with self.assertRaises(ApiException) as context:
+                join_post(
+                    1,
+                    ParticipationCreateRequest(quantity=1),
+                    FIRST_USER_ID,
+                )
+
+        self.assertEqual(context.exception.code, "RECRUITMENT_DEADLINE_PASSED")
+        self.assertIn("clock_timestamp()", connection.cursor_instance.calls[1][0])
+
+    def test_join_insert_rechecks_deadline_at_acceptance(self):
+        connection = JoinDeadlineConnection(
+            [
+                self.post_row(),
+                {"deadline_expired": False},
+                (1,),
+                None,
+                {"joined_quantity": 0},
+                None,
+            ]
+        )
+        with patch(
+            "app.routers.participations.get_connection",
+            return_value=connection,
+        ):
+            with self.assertRaises(ApiException) as context:
+                join_post(
+                    1,
+                    ParticipationCreateRequest(quantity=1),
+                    FIRST_USER_ID,
+                )
+
+        self.assertEqual(context.exception.code, "RECRUITMENT_DEADLINE_PASSED")
+        insert_query = connection.cursor_instance.calls[-1][0]
+        self.assertIn("INSERT INTO participations", insert_query)
+        self.assertIn("p.deadline > clock_timestamp()", insert_query)
+
+
 @unittest.skipUnless(
     DATABASE_URL and os.getenv("RUN_SUPABASE_INTEGRATION") == "1",
     "Set RUN_SUPABASE_INTEGRATION=1 to run PostgreSQL integration tests",
@@ -130,6 +220,25 @@ class ParticipationConcurrencyIntegrationTest(unittest.TestCase):
                     """
                 )
                 self.assertEqual(cursor.fetchone(), (2, 1))
+
+    def test_expired_deadline_rejects_join_even_before_scheduler_runs(self):
+        with self.schema_connection() as connection:
+            connection.execute(
+                "UPDATE posts SET deadline = NOW() - INTERVAL '1 second' WHERE id = 1"
+            )
+
+        with patch(
+            "app.routers.participations.get_connection",
+            side_effect=self.schema_connection,
+        ):
+            with self.assertRaises(ApiException) as context:
+                join_post(
+                    1,
+                    ParticipationCreateRequest(quantity=1),
+                    FIRST_USER_ID,
+                )
+
+        self.assertEqual(context.exception.code, "RECRUITMENT_DEADLINE_PASSED")
 
 
 if __name__ == "__main__":

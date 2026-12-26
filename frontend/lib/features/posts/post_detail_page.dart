@@ -49,6 +49,7 @@ class PostDetailPage extends StatefulWidget {
     this.joinLoader,
     this.accessTokenProvider,
     this.locationDevice,
+    this.onOpenParticipationHistory,
     super.key,
   });
 
@@ -61,12 +62,14 @@ class PostDetailPage extends StatefulWidget {
   final JoinLoader? joinLoader;
   final AccessTokenProvider? accessTokenProvider;
   final LocationDevice? locationDevice;
+  final VoidCallback? onOpenParticipationHistory;
 
   @override
   State<PostDetailPage> createState() => _PostDetailPageState();
 }
 
-class _PostDetailPageState extends State<PostDetailPage> {
+class _PostDetailPageState extends State<PostDetailPage>
+    with WidgetsBindingObserver {
   DormNApi get _api => widget.api ?? const DormNApi();
   Post? _post;
   String? _currentUserId;
@@ -85,6 +88,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
   bool _isOpeningChat = false;
   bool _isOpeningDirectChat = false;
   Timer? _quoteDebounce;
+  Timer? _deadlineRefreshTimer;
   int _quoteRequestVersion = 0;
 
   bool get _isAuthor =>
@@ -122,13 +126,49 @@ class _PostDetailPageState extends State<PostDetailPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadPost();
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_loadPost());
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _quoteDebounce?.cancel();
+    _deadlineRefreshTimer?.cancel();
     super.dispose();
+  }
+
+  void _scheduleDeadlineRefresh(Post post) {
+    _deadlineRefreshTimer?.cancel();
+    if (post.status != 'RECRUITING') return;
+
+    final now = DateTime.now();
+    final delay = post.deadline.isAfter(now)
+        ? post.deadline.difference(now) + const Duration(milliseconds: 100)
+        : const Duration(seconds: 10);
+    _deadlineRefreshTimer = Timer(delay, () {
+      if (!mounted) return;
+      if (!post.deadline.isAfter(DateTime.now())) setState(() {});
+      unawaited(_refreshPostStatus());
+    });
+  }
+
+  Future<void> _refreshPostStatus() async {
+    try {
+      final loader = widget.postLoader ?? _api.getPost;
+      final post = await loader(widget.postId);
+      if (!mounted) return;
+      setState(() => _post = post);
+      _scheduleDeadlineRefresh(post);
+    } catch (_) {
+      final post = _post;
+      if (mounted && post != null) _scheduleDeadlineRefresh(post);
+    }
   }
 
   Future<void> _loadPost() async {
@@ -222,6 +262,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
         _quantity = nextQuantity;
         _isLoading = false;
       });
+      _scheduleDeadlineRefresh(post);
 
       if (!isAuthor &&
           roomRegistered == true &&
@@ -540,7 +581,10 @@ class _PostDetailPageState extends State<PostDetailPage> {
                 style: const TextStyle(fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 14),
-              _DialogRow(label: '신청 수량', value: '$selectedQuantity개'),
+              _DialogRow(
+                label: '신청 수량',
+                value: '$selectedQuantity${post.quantityUnitLabel}',
+              ),
               _DialogRow(label: '예상 부담 금액', value: '${quote.estimatedAmount}원'),
               _DialogRow(label: '픽업 장소', value: post.pickupLocation),
               const SizedBox(height: 12),
@@ -633,7 +677,13 @@ class _PostDetailPageState extends State<PostDetailPage> {
     if (post == null || !_canViewSettlement) return;
     final page = _isAuthor
         ? HostSettlementPage(postId: post.id)
-        : MySettlementPage(postId: post.id);
+        : MySettlementPage(
+            postId: post.id,
+            api: _api,
+            accessTokenProvider: widget.accessTokenProvider,
+            currentUserIdProvider: widget.currentUserIdProvider,
+            onOpenParticipationHistory: widget.onOpenParticipationHistory,
+          );
     final result = await Navigator.of(context)
         .push<Map<String, dynamic>>(MaterialPageRoute(builder: (_) => page));
     if (!mounted || result?['changed'] != true) return;
@@ -919,18 +969,25 @@ class _PostDetailPageState extends State<PostDetailPage> {
               ),
               Expanded(
                 child: _Metric(
-                  label: '예상 개당 가격',
+                  label: post.unitPriceLabel,
                   value: '${_unitPrice(post).round()}원',
                 ),
               ),
             ],
           ),
           const Divider(height: 26),
-          _InfoRow(label: '전체 상품 수량', value: '${post.totalQuantity}개'),
-          _InfoRow(label: '모집자 구매 수량', value: '${post.hostQuantity}개'),
+          _InfoRow(
+            label: post.quantityUnit == 'SERVING' ? '전체 인분' : '전체 상품 수량',
+            value: '${post.totalQuantity}${post.quantityUnitLabel}',
+          ),
+          _InfoRow(
+            label: post.quantityUnit == 'SERVING' ? '모집자 구매 인분' : '모집자 구매 수량',
+            value: '${post.hostQuantity}${post.quantityUnitLabel}',
+          ),
           _InfoRow(
             label: '현재 모집 현황',
-            value: '${post.filledQuantity}/${post.totalQuantity}개',
+            value:
+                '${post.filledQuantity}/${post.totalQuantity}${post.quantityUnitLabel}',
           ),
           const SizedBox(height: 8),
           ClipRRect(
@@ -947,7 +1004,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
             children: [
               Text(
                 post.remainingQuantity > 0
-                    ? '남은 모집 수량 ${post.remainingQuantity}개'
+                    ? '남은 모집 수량 ${post.remainingQuantity}${post.quantityUnitLabel}'
                     : '모집 수량 소진',
                 style: const TextStyle(
                   color: _blue,
@@ -1102,7 +1159,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Text(
-                    '${canChangeQuantity ? _quantity : 0}개',
+                    '${canChangeQuantity ? _quantity : 0}${post.quantityUnitLabel}',
                     style: const TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w800,
@@ -1156,7 +1213,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
               Align(
                 alignment: Alignment.centerRight,
                 child: Text(
-                  '참여 후 남은 모집 수량 ${_quote!.remainingQuantityAfterJoin}개',
+                  '참여 후 남은 모집 수량 ${_quote!.remainingQuantityAfterJoin}${post.quantityUnitLabel}',
                   style: const TextStyle(
                     color: Color(0xFF697386),
                     fontSize: 11,
@@ -1242,7 +1299,7 @@ class _PostDetailPageState extends State<PostDetailPage> {
                       ),
                       const Spacer(),
                       Text(
-                        '신청 수량 ${_myParticipation!.quantity}개',
+                        '신청 수량 ${_myParticipation!.quantity}${_post!.quantityUnitLabel}',
                         style: const TextStyle(
                           color: _blue,
                           fontWeight: FontWeight.w700,
@@ -1310,8 +1367,8 @@ class _PostDetailPageState extends State<PostDetailPage> {
     if (post.status == 'CANCELLED') return '취소된 공동구매';
     if (post.status == 'COMPLETED') return '완료된 거래';
     if (post.status != 'RECRUITING') return '모집이 마감되었습니다';
-    if (post.remainingQuantity <= 0) return '모집 수량이 소진되었습니다';
     if (!post.deadline.isAfter(DateTime.now())) return '모집 마감 시간이 지났습니다';
+    if (post.remainingQuantity <= 0) return '모집 수량이 소진되었습니다';
     return '공동구매 참여하기';
   }
 }

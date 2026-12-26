@@ -62,6 +62,7 @@ POST_HISTORY_SELECT = """
         p.product_url,
         p.image_url,
         p.total_price,
+        p.quantity_unit,
         p.total_quantity,
         p.host_quantity,
         p.deadline,

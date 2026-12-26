@@ -40,6 +40,7 @@ def post_row(image_url):
         "https://shop.example/item",
         image_url,
         22900,
+        "PIECE",
         24,
         4,
         datetime(2026, 11, 20, tzinfo=timezone.utc),

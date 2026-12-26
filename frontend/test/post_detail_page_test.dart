@@ -14,7 +14,12 @@ import 'package:frontend/models/chat_room.dart';
 import 'package:frontend/models/post.dart';
 import 'package:frontend/models/user_profile.dart';
 
-Post buildPost({String status = 'RECRUITING', int remainingQuantity = 6}) {
+Post buildPost({
+  String status = 'RECRUITING',
+  int remainingQuantity = 6,
+  String quantityUnit = 'PIECE',
+  DateTime? deadline,
+}) {
   return Post(
     id: 1,
     authorId: '00000000-0000-0000-0000-000000000001',
@@ -22,9 +27,10 @@ Post buildPost({String status = 'RECRUITING', int remainingQuantity = 6}) {
     productUrl: 'https://example.com/item',
     imageUrl: null,
     totalPrice: 22900,
+    quantityUnit: quantityUnit,
     totalQuantity: 24,
     hostQuantity: 4,
-    deadline: DateTime.now().add(const Duration(hours: 2)),
+    deadline: deadline ?? DateTime.now().add(const Duration(hours: 2)),
     pickupLocation: 'Dorm lobby',
     shortfallPolicy: 'KEEP_BY_HOST',
     status: status,
@@ -285,6 +291,30 @@ void main() {
     expect(find.text('남은 모집 수량 6개'), findsOneWidget);
     expect(find.text('공동구매 참여하기'), findsOneWidget);
   });
+
+  testWidgets(
+    'serving unit is used throughout detail and expired join is disabled',
+    (tester) async {
+      final post = buildPost(
+        quantityUnit: 'SERVING',
+        deadline: DateTime.now().subtract(const Duration(minutes: 1)),
+      );
+      await tester.pumpWidget(
+        buildPage(
+          loader: (_) async => post,
+          currentUserId: '00000000-0000-0000-0000-000000000002',
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('예상 1인분당 가격'), findsOneWidget);
+      expect(find.text('전체 인분'), findsOneWidget);
+      expect(find.text('모집자 구매 인분'), findsOneWidget);
+      expect(find.text('남은 모집 수량 6인분'), findsOneWidget);
+      expect(find.text('모집 마감 시간이 지났습니다'), findsOneWidget);
+      expect(find.text('공동구매 참여하기'), findsNothing);
+    },
+  );
 
   testWidgets('retries after a detail request failure', (tester) async {
     var calls = 0;
