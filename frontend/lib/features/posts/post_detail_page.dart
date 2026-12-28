@@ -95,10 +95,12 @@ class _PostDetailPageState extends State<PostDetailPage>
       _currentUserId != null && _currentUserId == _post?.authorId;
 
   bool get _isJoined => _myParticipation?.isJoined == true;
+  bool get _wasRemoved => _myParticipation?.wasRemoved == true;
 
   bool get _canSelectJoin =>
       !_isAuthor &&
       !_isJoined &&
+      !_wasRemoved &&
       _post?.status == 'RECRUITING' &&
       _post!.deadline.isAfter(DateTime.now()) &&
       _post!.remainingQuantity > 0;
@@ -268,6 +270,7 @@ class _PostDetailPageState extends State<PostDetailPage>
           roomRegistered == true &&
           dormVerified == true &&
           participationError == null &&
+          myParticipation?.wasRemoved != true &&
           myParticipation?.isJoined != true) {
         _scheduleQuote();
       }
@@ -558,6 +561,14 @@ class _PostDetailPageState extends State<PostDetailPage>
           _showMessage('이미 참여한 공동구매입니다.');
           return;
         }
+        if (existing.wasRemoved) {
+          setState(() {
+            _myParticipation = existing;
+            _participationError = null;
+          });
+          _showMessage('모집자에 의해 참여에서 제외된 공동구매입니다.');
+          return;
+        }
       } on ApiException catch (error) {
         if (error.code != 'DORM_VERIFICATION_REQUIRED') rethrow;
       }
@@ -806,6 +817,8 @@ class _PostDetailPageState extends State<PostDetailPage>
             ? null
             : _isJoined
             ? _buildJoinedBar()
+            : _wasRemoved
+            ? _buildRemovedParticipationBar()
             : _participationError != null
             ? _buildParticipationErrorBar()
             : _buildJoinBar());
@@ -1263,6 +1276,26 @@ class _PostDetailPageState extends State<PostDetailPage>
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRemovedParticipationBar() {
+    return SafeArea(
+      top: false,
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
+        color: Colors.white,
+        child: const Text(
+          '모집자와 합의 후 참여에서 제외되었습니다.',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: Color(0xFF697386),
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+          ),
         ),
       ),
     );

@@ -8,6 +8,8 @@ import '../../core/api/dormn_api.dart';
 import '../../core/websocket/chat_websocket_manager.dart';
 import '../../models/chat_message.dart';
 import '../../models/chat_room.dart';
+import 'chat_route_observer.dart';
+import 'chat_unread_controller.dart';
 
 const _blue = Color(0xFF3156D9);
 const _pageBackground = Color(0xFFF7F8FC);
@@ -38,7 +40,7 @@ class ChatRoomPage extends StatefulWidget {
 }
 
 class _ChatRoomPageState extends State<ChatRoomPage>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, RouteAware {
   DormNApi get _api => widget.api ?? const DormNApi();
   final _webSocket = ChatWebSocketManager();
   final _scrollController = ScrollController();
@@ -47,6 +49,8 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   List<ChatMessage> _messages = [];
   String? _currentUserId;
   String? _postStatus;
+  String? _postAuthorId;
+  DateTime? _postDeadline;
   String? _quantityUnitLabel;
   String? _error;
   String? _statusError;
@@ -54,6 +58,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   bool _isLoadingOlder = false;
   bool _isSending = false;
   final Set<int> _deletingMessageIds = {};
+  final Set<String> _removedParticipantIds = {};
   bool _hasMoreMessages = true;
   bool _recoveryIncomplete = false;
   ChatWebSocketStatus _webSocketStatus = ChatWebSocketStatus.disconnected;
@@ -62,6 +67,10 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   StreamSubscription<AuthState>? _authStateSubscription;
   String? _activeSessionUserId;
   int _loadRequestVersion = 0;
+  int _lastReadMessageId = 0;
+  bool _appIsForeground = true;
+  bool _isParticipantRemoved = false;
+  ModalRoute<dynamic>? _subscribedRoute;
 
   bool get _isGroupStatusUnknown => widget.room.isGroup && _postStatus == null;
 
@@ -70,10 +79,20 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       (_postStatus == 'COMPLETED' || _postStatus == 'CANCELLED');
 
   bool get _canDeleteMessages =>
-      widget.room.isDirect ||
-      (_statusError == null && !_isGroupStatusUnknown && !_isReadOnly);
+      !_isParticipantRemoved &&
+      (widget.room.isDirect ||
+          (_statusError == null && !_isGroupStatusUnknown && !_isReadOnly));
+
+  bool get _canManageParticipants =>
+      widget.room.isGroup &&
+      _currentUserId != null &&
+      _currentUserId == _postAuthorId &&
+      _postStatus == 'RECRUITING' &&
+      _postDeadline != null &&
+      _postDeadline!.isAfter(DateTime.now());
 
   bool get _canUseComposer =>
+      !_isParticipantRemoved &&
       _error == null &&
       (widget.room.isDirect ||
           (_statusError == null && !_isGroupStatusUnknown && !_isReadOnly));
@@ -91,6 +110,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   }
 
   String get _composerDisabledMessage {
+    if (_isParticipantRemoved) return '참여에서 제외되어 이전 메시지만 확인할 수 있습니다.';
     if (_isReadOnly) return '거래가 종료된 채팅방입니다.';
     if (_error != null) return '채팅방을 불러온 뒤 메시지를 보낼 수 있습니다.';
     return '거래 상태를 확인할 수 없어 메시지를 보낼 수 없습니다.';
@@ -120,6 +140,8 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         return '채팅방을 찾을 수 없습니다.';
       case 'CHAT_ACCESS_FORBIDDEN':
         return '이 채팅방에 접근할 권한이 없습니다.';
+      case 'CHAT_PARTICIPANT_REMOVED':
+        return '참여에서 제외되어 이전 메시지만 확인할 수 있습니다.';
       case 'CHAT_ROOM_READ_ONLY':
         return '거래가 종료되어 메시지를 보내거나 삭제할 수 없습니다.';
       case 'CHAT_MESSAGE_NOT_FOUND':
@@ -164,7 +186,9 @@ class _ChatRoomPageState extends State<ChatRoomPage>
 
     _currentUserId = widget.currentUserId ?? session.userId;
     _postStatus = widget.postStatus;
-    if (connectWebSocket ?? widget.connectWebSocket) {
+    _isParticipantRemoved = widget.room.isRemoved;
+    if (!_isParticipantRemoved &&
+        (connectWebSocket ?? widget.connectWebSocket)) {
       unawaited(_connectWebSocket(session.accessToken));
     }
 
@@ -173,6 +197,8 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         final post = await _api.getPost(widget.room.postId!);
         if (!mounted || requestVersion != _loadRequestVersion) return;
         _postStatus = post.status;
+        _postAuthorId = post.authorId;
+        _postDeadline = post.deadline;
         _quantityUnitLabel = post.quantityUnitLabel;
       } on ApiException catch (error) {
         if (!mounted || requestVersion != _loadRequestVersion) return;
@@ -248,7 +274,13 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         _recoveryIncomplete = recoveryIncomplete;
         _isLoading = false;
       });
-      if (shouldJump) _jumpToLatest();
+      if (shouldJump) {
+        _jumpToLatest();
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _markLatestDisplayedMessageRead();
+        });
+      }
       if (recoveryIncomplete) {
         _showMessage('일부 메시지만 복구되었습니다. 위로 스크롤해 더 불러와주세요.');
       }
@@ -349,12 +381,14 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         _scrollController.position.pixels <= 80) {
       _loadOlderMessages();
     }
+    _markLatestDisplayedMessageRead();
   }
 
   void _jumpToLatest() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollController.hasClients) {
         _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+        _markLatestDisplayedMessageRead();
       }
     });
   }
@@ -402,12 +436,48 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     if (!alreadyExists && shouldJump) _jumpToLatest();
   }
 
+  void _markLatestDisplayedMessageRead() {
+    if (_messages.isEmpty || !_isNearBottom()) return;
+    unawaited(_markDisplayedMessagesRead(_messages.last.id));
+  }
+
+  Future<void> _markDisplayedMessagesRead(int messageId) async {
+    if (!mounted ||
+        !_appIsForeground ||
+        !(ModalRoute.of(context)?.isCurrent ?? true) ||
+        _error != null ||
+        messageId <= _lastReadMessageId ||
+        !_messages.any((message) => message.id == messageId)) {
+      return;
+    }
+    final session = _currentSession();
+    if (session == null) return;
+    final previousReadMessageId = _lastReadMessageId;
+    _lastReadMessageId = messageId;
+    try {
+      await _api.markChatRoomRead(
+        roomId: widget.room.id,
+        lastReadMessageId: messageId,
+        accessToken: session.accessToken,
+      );
+      if (_currentSession()?.userId != session.userId) return;
+      ChatUnreadController.instance.markRoomReadLocally(widget.room.id);
+    } catch (_) {
+      if (mounted &&
+          _currentSession()?.userId == session.userId &&
+          _lastReadMessageId == messageId) {
+        _lastReadMessageId = previousReadMessageId;
+      }
+    }
+  }
+
   void _handleWebSocketStatus(ChatWebSocketStatus status) {
     if (!mounted) return;
     setState(() => _webSocketStatus = status);
   }
 
   Future<void> _reconnectWebSocket() async {
+    if (_isParticipantRemoved) return;
     final session = _currentSession();
     if (session == null) {
       _showMessage('로그인이 필요합니다. 다시 로그인해주세요.');
@@ -475,6 +545,9 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         return;
       }
       setState(() => _isSending = false);
+      if (error.code == 'CHAT_PARTICIPANT_REMOVED') {
+        setState(() => _isParticipantRemoved = true);
+      }
       if (error.code == 'CHAT_ROOM_READ_ONLY') {
         await _refreshPostStatus();
       }
@@ -537,7 +610,11 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         _messages = _mergeMessages(_messages, [deletedMessage]);
       });
     } on ApiException catch (error) {
-      if (mounted) _showMessage(_errorMessage(error));
+      if (!mounted) return;
+      if (error.code == 'CHAT_PARTICIPANT_REMOVED') {
+        setState(() => _isParticipantRemoved = true);
+      }
+      _showMessage(_errorMessage(error));
     } catch (_) {
       if (mounted) _showMessage('메시지를 삭제하지 못했습니다. 다시 시도해주세요.');
     } finally {
@@ -555,6 +632,8 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       if (!mounted) return;
       setState(() {
         _postStatus = post.status;
+        _postAuthorId = post.authorId;
+        _postDeadline = post.deadline;
         _quantityUnitLabel = post.quantityUnitLabel;
         _statusError = null;
       });
@@ -576,7 +655,8 @@ class _ChatRoomPageState extends State<ChatRoomPage>
     final participantId = message.senderId;
     if (!widget.room.isGroup ||
         participantId == null ||
-        participantId == _currentUserId) {
+        participantId == _currentUserId ||
+        _removedParticipantIds.contains(participantId)) {
       return;
     }
     final chatContext = context;
@@ -586,6 +666,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       backgroundColor: Colors.transparent,
       builder: (sheetContext) {
         var isCreatingChat = false;
+        var isRemovingParticipant = false;
         String? errorMessage;
 
         return StatefulBuilder(
@@ -634,6 +715,74 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                 setSheetState(() {
                   errorMessage = '1:1 채팅방을 열지 못했습니다. 다시 시도해주세요.';
                   isCreatingChat = false;
+                });
+              }
+            }
+
+            Future<void> removeParticipant() async {
+              if (isRemovingParticipant || !_canManageParticipants) return;
+              final confirmed = await showDialog<bool>(
+                context: sheetContext,
+                builder: (dialogContext) => AlertDialog(
+                  title: const Text('참여자 제외'),
+                  content: const Text(
+                    '모집자와 합의한 참여자를 공동구매에서 제외할까요? '
+                    '참여 수량은 모집 가능 수량으로 돌아가며, '
+                    '제외 후에는 이 단체방의 이후 메시지를 볼 수 없습니다.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(dialogContext).pop(false),
+                      child: const Text('취소'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.of(dialogContext).pop(true),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFFB42318),
+                      ),
+                      child: const Text('제외하기'),
+                    ),
+                  ],
+                ),
+              );
+              if (confirmed != true || !mounted || !sheetContext.mounted) {
+                return;
+              }
+
+              final session = _currentSession();
+              if (session == null || widget.room.postId == null) {
+                setSheetState(() {
+                  errorMessage = '로그인 또는 공동구매 정보를 확인해주세요.';
+                });
+                return;
+              }
+
+              setSheetState(() {
+                isRemovingParticipant = true;
+                errorMessage = null;
+              });
+              try {
+                await _api.removeGroupParticipant(
+                  postId: widget.room.postId!,
+                  userId: participantId,
+                  accessToken: session.accessToken,
+                );
+                if (!mounted || !sheetContext.mounted) return;
+                _removedParticipantIds.add(participantId);
+                Navigator.of(sheetContext).pop();
+                _showMessage('참여자를 공동구매에서 제외했습니다.');
+                await _refreshPostStatus();
+              } on ApiException catch (error) {
+                if (!sheetContext.mounted) return;
+                setSheetState(() {
+                  errorMessage = _participantRemovalErrorMessage(error);
+                  isRemovingParticipant = false;
+                });
+              } catch (_) {
+                if (!sheetContext.mounted) return;
+                setSheetState(() {
+                  errorMessage = '참여자를 제외하지 못했습니다. 다시 시도해주세요.';
+                  isRemovingParticipant = false;
                 });
               }
             }
@@ -726,6 +875,36 @@ class _ChatRoomPageState extends State<ChatRoomPage>
                         ),
                       ),
                     ),
+                    if (_canManageParticipants) ...[
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: isRemovingParticipant
+                              ? null
+                              : removeParticipant,
+                          icon: isRemovingParticipant
+                              ? const SizedBox.square(
+                                  dimension: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.person_remove_alt_1_rounded),
+                          label: Text(
+                            isRemovingParticipant ? '제외 처리 중...' : '참여자 제외',
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFFB42318),
+                            minimumSize: const Size.fromHeight(46),
+                            side: const BorderSide(color: Color(0xFFF1B9B4)),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -749,6 +928,21 @@ class _ChatRoomPageState extends State<ChatRoomPage>
         return '1:1 채팅을 시작할 권한이 없습니다.';
       case 'USER_NOT_FOUND':
         return '상대 사용자를 찾을 수 없습니다.';
+      default:
+        return error.message;
+    }
+  }
+
+  String _participantRemovalErrorMessage(ApiException error) {
+    switch (error.code) {
+      case 'POST_AUTHOR_REQUIRED':
+        return '모집자만 참여자를 제외할 수 있습니다.';
+      case 'POST_NOT_RECRUITING':
+      case 'RECRUITMENT_DEADLINE_PASSED':
+        return '모집이 종료되어 참여자를 제외할 수 없습니다.';
+      case 'PARTICIPATION_NOT_FOUND':
+      case 'PARTICIPATION_ALREADY_REMOVED':
+        return '이미 참여에서 제외되었거나 참여 정보를 찾을 수 없습니다.';
       default:
         return error.message;
     }
@@ -779,6 +973,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   @override
   void initState() {
     super.initState();
+    _isParticipantRemoved = widget.room.isRemoved;
     WidgetsBinding.instance.addObserver(this);
     _webSocketMessageSubscription = _webSocket.messages.listen(
       _handleWebSocketMessage,
@@ -794,6 +989,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
               if (nextUserId != _activeSessionUserId) {
                 _loadRequestVersion += 1;
                 _activeSessionUserId = nextUserId;
+                _lastReadMessageId = 0;
                 unawaited(_webSocket.disconnect());
                 if (mounted) {
                   setState(() {
@@ -823,6 +1019,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appIsForeground = state == AppLifecycleState.resumed;
     if (state == AppLifecycleState.paused) {
       unawaited(_webSocket.pause());
     } else if (state == AppLifecycleState.resumed) {
@@ -831,7 +1028,7 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   }
 
   Future<void> _resumeChat() async {
-    if (!mounted || _currentSession() == null) return;
+    if (!mounted || _isParticipantRemoved || _currentSession() == null) return;
     await _webSocket.resume();
     if (!mounted) return;
     await _loadData(
@@ -842,8 +1039,35 @@ class _ChatRoomPageState extends State<ChatRoomPage>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route == _subscribedRoute) return;
+    if (_subscribedRoute != null) chatRouteObserver.unsubscribe(this);
+    _subscribedRoute = route;
+    if (route != null) chatRouteObserver.subscribe(this, route);
+  }
+
+  @override
+  void didPush() {
+    _markLatestDisplayedMessageRead();
+  }
+
+  @override
+  void didPopNext() {
+    _markLatestDisplayedMessageRead();
+  }
+
+  @override
+  void didPushNext() {}
+
+  @override
+  void didPop() {}
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    chatRouteObserver.unsubscribe(this);
     _webSocketMessageSubscription?.cancel();
     _webSocketStatusSubscription?.cancel();
     _authStateSubscription?.cancel();
@@ -898,13 +1122,16 @@ class _ChatRoomPageState extends State<ChatRoomPage>
       body: SafeArea(
         child: Column(
           children: [
-            if (_webSocketStatus != ChatWebSocketStatus.connected)
+            if (!_isParticipantRemoved &&
+                _webSocketStatus != ChatWebSocketStatus.connected)
               _ConnectionNotice(
                 status: _webSocketStatus,
                 onReconnect: _reconnectWebSocket,
               ),
             if (_statusError != null && widget.room.isGroup)
               _StatusNotice(message: _statusError!),
+            if (_isParticipantRemoved)
+              const _StatusNotice(message: '참여에서 제외되어 퇴출 시점까지의 메시지만 볼 수 있습니다.'),
             if (_recoveryIncomplete)
               const _StatusNotice(
                 message: '일부 메시지를 복구하지 못했습니다. 위로 스크롤해 더 확인해주세요.',

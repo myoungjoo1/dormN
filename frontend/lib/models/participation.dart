@@ -26,17 +26,20 @@ class MyParticipation {
     required this.isJoined,
     required this.participationId,
     required this.quantity,
+    this.wasRemoved = false,
   });
 
   final bool isJoined;
   final int? participationId;
   final int? quantity;
+  final bool wasRemoved;
 
   factory MyParticipation.fromJson(Map<String, dynamic> json) {
     return MyParticipation(
       isJoined: json['is_joined'] as bool,
       participationId: json['participation_id'] as int?,
       quantity: json['quantity'] as int?,
+      wasRemoved: json['was_removed'] as bool? ?? false,
     );
   }
 }

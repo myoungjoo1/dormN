@@ -7,9 +7,10 @@ import 'core/api/api_exception.dart';
 import 'core/api/dormn_api.dart';
 import 'models/user_profile.dart';
 import 'features/auth/login_page.dart';
-import 'features/mypage/dorm_verification_page.dart';
+import 'features/chat/chat_route_observer.dart';
 import 'features/onboarding/room_registration_page.dart';
 import 'features/posts/post_list_page.dart';
+import 'features/verification/location_verification_page.dart';
 
 const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const supabasePublishableKey = String.fromEnvironment(
@@ -45,7 +46,7 @@ class DormNApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'DormN',
-      navigatorObservers: [authGateRouteObserver],
+      navigatorObservers: [authGateRouteObserver, chatRouteObserver],
       theme: ThemeData(
         colorScheme: .fromSeed(seedColor: const Color(0xFF3156D9)),
         scaffoldBackgroundColor: const Color(0xFFF7F8FC),
@@ -79,12 +80,14 @@ class ConfigurationPage extends StatelessWidget {
 class AuthGate extends StatefulWidget {
   const AuthGate({
     this.api,
+    this.locationDevice,
     this.identityProvider,
     this.identityChanges,
     super.key,
   });
 
   final DormNApi? api;
+  final LocationDevice? locationDevice;
   final AuthGateIdentityProvider? identityProvider;
   final Stream<AuthGateIdentity?>? identityChanges;
 
@@ -100,6 +103,7 @@ class _AuthGateState extends State<AuthGate> with RouteAware {
   String? _profileError;
   bool _isProfileLoading = false;
   bool _deferProfileGate = false;
+  bool _isOpeningOnboardingVerification = false;
   int _profileRequestVersion = 0;
   StreamSubscription<AuthState>? _authSubscription;
   StreamSubscription<AuthGateIdentity?>? _identitySubscription;
@@ -156,7 +160,7 @@ class _AuthGateState extends State<AuthGate> with RouteAware {
     }
   }
 
-  Future<void> _loadProfile() async {
+  Future<void> _loadProfile({bool preserveCurrentProfile = false}) async {
     final identity = _currentIdentity() ?? _identity;
     final requestVersion = ++_profileRequestVersion;
     if (identity == null) {
@@ -170,11 +174,12 @@ class _AuthGateState extends State<AuthGate> with RouteAware {
       return;
     }
     if (mounted) {
+      final keepCurrentProfile = preserveCurrentProfile && _profile != null;
       setState(() {
         _identity = identity;
-        _profile = null;
+        if (!keepCurrentProfile) _profile = null;
         _profileError = null;
-        _isProfileLoading = true;
+        _isProfileLoading = !keepCurrentProfile;
       });
     }
 
@@ -191,14 +196,18 @@ class _AuthGateState extends State<AuthGate> with RouteAware {
       });
     } on ApiException catch (error) {
       if (!mounted || requestVersion != _profileRequestVersion) return;
+      final keepCurrentProfile = preserveCurrentProfile && _profile != null;
       setState(() {
-        _profileError = error.message;
+        if (!keepCurrentProfile) _profileError = error.message;
         _isProfileLoading = false;
       });
     } catch (_) {
       if (!mounted || requestVersion != _profileRequestVersion) return;
+      final keepCurrentProfile = preserveCurrentProfile && _profile != null;
       setState(() {
-        _profileError = '사용자 정보를 불러오지 못했습니다. 다시 시도해주세요.';
+        if (!keepCurrentProfile) {
+          _profileError = '사용자 정보를 불러오지 못했습니다. 다시 시도해주세요.';
+        }
         _isProfileLoading = false;
       });
     }
@@ -212,6 +221,53 @@ class _AuthGateState extends State<AuthGate> with RouteAware {
       _isProfileLoading = false;
     });
   }
+
+  void _handleRoomRegistered(UserProfile profile) {
+    _acceptProfile(profile);
+    if (profile.roomNumber?.trim().isNotEmpty != true ||
+        profile.dormVerified ||
+        _isOpeningOnboardingVerification) {
+      return;
+    }
+
+    _isOpeningOnboardingVerification = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final identity = _currentIdentity() ?? _identity;
+      if (!mounted || identity == null || identity.userId != profile.id) {
+        _isOpeningOnboardingVerification = false;
+        return;
+      }
+      unawaited(
+        Navigator.of(context)
+            .push<bool>(
+              MaterialPageRoute(
+                builder: (_) => LocationVerificationPage(
+                  api: _api,
+                  locationDevice: widget.locationDevice,
+                  identityProvider: () {
+                    final current = _currentIdentity() ?? _identity;
+                    if (current == null) return null;
+                    return (
+                      userId: current.userId,
+                      accessToken: current.accessToken,
+                    );
+                  },
+                ),
+              ),
+            )
+            .then((_) => _isOpeningOnboardingVerification = false),
+      );
+    });
+  }
+
+  PostListPage _buildFeed() => PostListPage(
+    api: _api,
+    identityProvider: () {
+      final identity = _currentIdentity() ?? _identity;
+      if (identity == null) return null;
+      return (userId: identity.userId, accessToken: identity.accessToken);
+    },
+  );
 
   @override
   void didChangeDependencies() {
@@ -229,7 +285,7 @@ class _AuthGateState extends State<AuthGate> with RouteAware {
   @override
   void didPopNext() {
     _deferProfileGate = false;
-    unawaited(_loadProfile());
+    unawaited(_loadProfile(preserveCurrentProfile: true));
   }
 
   @override
@@ -252,7 +308,7 @@ class _AuthGateState extends State<AuthGate> with RouteAware {
         },
       );
     }
-    if (_deferProfileGate) return const PostListPage();
+    if (_deferProfileGate) return _buildFeed();
     if (_isProfileLoading) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
@@ -276,16 +332,9 @@ class _AuthGateState extends State<AuthGate> with RouteAware {
       return RoomRegistrationPage(
         api: _api,
         accessTokenProvider: () => _currentIdentity()?.accessToken,
-        onRegistered: _acceptProfile,
+        onRegistered: _handleRoomRegistered,
       );
     }
-    if (!profile.dormVerified) {
-      return DormVerificationPage(
-        api: _api,
-        accessTokenProvider: () => _currentIdentity()?.accessToken,
-        onProfileUpdated: _acceptProfile,
-      );
-    }
-    return const PostListPage();
+    return _buildFeed();
   }
 }

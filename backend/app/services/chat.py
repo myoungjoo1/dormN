@@ -11,8 +11,8 @@ SYSTEM_MESSAGE_BODIES = {
 }
 
 
-def create_group_system_message(conn, post_id: int, status: str):
-    body = SYSTEM_MESSAGE_BODIES.get(status)
+def create_group_system_message(conn, post_id: int, status: str, *, body_override=None):
+    body = body_override or SYSTEM_MESSAGE_BODIES.get(status)
     if body is None:
         return None
 

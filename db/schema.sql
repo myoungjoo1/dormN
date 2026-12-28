@@ -61,12 +61,21 @@ CREATE TABLE public.participations (
     quantity INTEGER NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     pickup_completed_at TIMESTAMPTZ,
+    removed_at TIMESTAMPTZ,
+    removed_by UUID,
+    removed_chat_message_id BIGINT,
     CONSTRAINT participations_pkey PRIMARY KEY (id),
     CONSTRAINT participations_post_id_fkey FOREIGN KEY (post_id)
         REFERENCES public.posts(id) ON DELETE CASCADE,
     CONSTRAINT participations_user_id_fkey FOREIGN KEY (user_id)
         REFERENCES public.users(id) ON DELETE RESTRICT,
+    CONSTRAINT participations_removed_by_fkey FOREIGN KEY (removed_by)
+        REFERENCES public.users(id) ON DELETE RESTRICT,
     CONSTRAINT participations_quantity_check CHECK (quantity >= 1),
+    CONSTRAINT participations_removal_fields_check CHECK (
+        (removed_at IS NULL AND removed_by IS NULL AND removed_chat_message_id IS NULL)
+        OR (removed_at IS NOT NULL AND removed_by IS NOT NULL AND removed_chat_message_id IS NOT NULL)
+    ),
     CONSTRAINT participations_post_id_user_id_key UNIQUE (post_id, user_id)
 );
 
@@ -170,6 +179,19 @@ CREATE TABLE public.chat_messages (
         CHECK (char_length(body) >= 1 AND char_length(body) <= 2000 AND char_length(btrim(body)) >= 1)
 );
 
+CREATE TABLE public.chat_room_reads (
+    room_id BIGINT NOT NULL,
+    user_id UUID NOT NULL,
+    last_read_message_id BIGINT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chat_room_reads_pkey PRIMARY KEY (room_id, user_id),
+    CONSTRAINT chat_room_reads_room_fk FOREIGN KEY (room_id)
+        REFERENCES public.chat_rooms(id) ON DELETE CASCADE,
+    CONSTRAINT chat_room_reads_user_fk FOREIGN KEY (user_id)
+        REFERENCES public.users(id) ON DELETE RESTRICT,
+    CONSTRAINT chat_room_reads_last_read_id_ck CHECK (last_read_message_id >= 0)
+);
+
 CREATE TABLE dormn_private.user_settlement_accounts (
     user_id UUID NOT NULL,
     bank_name VARCHAR(100) NOT NULL,
@@ -231,11 +253,17 @@ CREATE INDEX chat_room_members_user_idx
     ON public.chat_room_members (user_id, room_id);
 CREATE INDEX chat_messages_room_cursor_idx
     ON public.chat_messages (room_id, id DESC);
+CREATE INDEX chat_room_reads_user_idx
+    ON public.chat_room_reads (user_id, room_id);
+CREATE INDEX participations_active_post_idx
+    ON public.participations (post_id, created_at, id)
+    WHERE removed_at IS NULL;
 
 ALTER TABLE public.post_image_uploads ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.chat_rooms ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.chat_room_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.chat_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.chat_room_reads ENABLE ROW LEVEL SECURITY;
 ALTER TABLE dormn_private.user_settlement_accounts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE dormn_private.post_settlement_accounts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE dormn_private.location_verifications ENABLE ROW LEVEL SECURITY;

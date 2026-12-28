@@ -13,6 +13,17 @@ class ChatRoomResponse(BaseModel):
     other_user_id: UUID | None
     other_user_room_number: str | None
     created_at: datetime
+    unread_count: int = Field(default=0, ge=0)
+    is_removed: bool = False
+
+
+class ChatRoomReadResponse(BaseModel):
+    room_id: int
+    last_read_message_id: int
+
+
+class ChatRoomReadRequest(BaseModel):
+    last_read_message_id: int = Field(ge=0)
 
 
 def _strip_message(value: object) -> str:

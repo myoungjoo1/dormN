@@ -54,6 +54,7 @@ def post_row(**changes):
         "host_quantity": 4,
         "deadline_expired": False,
         "already_joined": False,
+        "was_removed": False,
         "joined_quantity": 10,
     }
     row.update(changes)
@@ -79,7 +80,10 @@ class ParticipationQuoteTest(unittest.TestCase):
 
         self.assertEqual(quote.estimated_amount, 3816)
         self.assertEqual(quote.remaining_quantity_after_join, 6)
-        self.assertEqual(connection.cursor_instance.calls[0][1], (USER_ID, 10))
+        self.assertEqual(
+            connection.cursor_instance.calls[0][1],
+            (USER_ID, USER_ID, 10),
+        )
 
     def test_missing_post_returns_not_found(self):
         with self.assertRaises(HTTPException) as context:
@@ -118,6 +122,12 @@ class ParticipationQuoteTest(unittest.TestCase):
             self.call_quote(post_row(already_joined=True))
 
         self.assertEqual(context.exception.code, "PARTICIPATION_ALREADY_EXISTS")
+
+    def test_removed_participant_cannot_rejoin(self):
+        with self.assertRaises(HTTPException) as context:
+            self.call_quote(post_row(was_removed=True))
+
+        self.assertEqual(context.exception.code, "PARTICIPATION_PREVIOUSLY_REMOVED")
 
     def test_quantity_cannot_exceed_remaining_quantity(self):
         with self.assertRaises(HTTPException) as context:

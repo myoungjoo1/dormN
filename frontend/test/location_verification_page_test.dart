@@ -166,6 +166,30 @@ void main() {
     },
   );
 
+  testWidgets('later returns without changing the unverified profile', (
+    tester,
+  ) async {
+    bool? returnedValue = true;
+    final api = FakeDormNApi(currentProfile: profile(verified: false));
+    await tester.pumpWidget(
+      buildHarness(
+        api: api,
+        device: FakeLocationDevice(),
+        onReturn: (value) => returnedValue = value,
+      ),
+    );
+    await tester.tap(find.text('인증 화면 열기'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('나중에 하기'), findsOneWidget);
+    await tester.tap(find.text('나중에 하기'));
+    await tester.pumpAndSettle();
+
+    expect(returnedValue, isFalse);
+    expect(api.locationCheckCalls, 0);
+    expect(api.currentProfile.dormVerified, isFalse);
+  });
+
   testWidgets('location service disabled opens settings with guidance', (
     tester,
   ) async {

@@ -29,12 +29,23 @@ class MyParticipationResponse(BaseModel):
     is_joined: bool
     participation_id: int | None
     quantity: int | None
+    was_removed: bool = False
 
 
 class MyParticipationHistoryResponse(PostRecruitmentResponse):
     participation_id: int
     quantity: int
+    was_removed: bool = False
     settlement_id: int | None
     settlement_amount: int | None
     payment_status: str | None
     pickup_completed_at: datetime | None
+
+
+class ParticipantRemovalResponse(BaseModel):
+    post_id: int
+    participation_id: int
+    user_id: UUID
+    quantity_returned: int
+    remaining_quantity: int
+    removed_at: datetime

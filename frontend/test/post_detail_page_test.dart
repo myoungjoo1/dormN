@@ -432,6 +432,38 @@ void main() {
   );
 
   testWidgets(
+    'unverified users can view details and return from GPS without joining',
+    (tester) async {
+      final api = FakeDormNApi(
+        testPost: buildPost(),
+        profile: buildProfile(roomNumber: '717-2', dormVerified: false),
+      );
+      await tester.pumpWidget(
+        buildDefaultApiPage(
+          api: api,
+          currentUserId: '00000000-0000-0000-0000-000000000002',
+          locationDevice: FakeLocationDevice(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Test product'), findsOneWidget);
+      expect(find.text('기숙사 인증 후 참여하기'), findsOneWidget);
+      await tester.tap(find.text('기숙사 인증 후 참여하기'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('기숙사 위치 인증'), findsOneWidget);
+      await tester.tap(find.text('나중에 하기'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('공동구매 상세'), findsOneWidget);
+      expect(find.text('Test product'), findsOneWidget);
+      expect(api.joinCalls, 0);
+      expect(api.profile.dormVerified, isFalse);
+    },
+  );
+
+  testWidgets(
     'uses the default API methods for a verified member participation',
     (tester) async {
       final api = FakeDormNApi(
@@ -499,6 +531,27 @@ void main() {
 
     expect(find.text('참여 완료'), findsOneWidget);
     expect(find.text('신청 수량 4개'), findsOneWidget);
+    expect(find.text('공동구매 참여하기'), findsNothing);
+  });
+
+  testWidgets('shows removed participation without a rejoin action', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      buildPage(
+        loader: (_) async => buildPost(),
+        currentUserId: '00000000-0000-0000-0000-000000000002',
+        participationLoader: (_, _) async => const MyParticipation(
+          isJoined: false,
+          participationId: 55,
+          quantity: 4,
+          wasRemoved: true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('모집자와 합의 후 참여에서 제외되었습니다.'), findsOneWidget);
     expect(find.text('공동구매 참여하기'), findsNothing);
   });
 

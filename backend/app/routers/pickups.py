@@ -43,6 +43,7 @@ def complete_pickup(
                 FROM public.participations AS p
                 JOIN public.posts AS post ON post.id = p.post_id
                 WHERE p.id = %s
+                  AND p.removed_at IS NULL
                 FOR UPDATE OF p, post
                 """,
                 (participation_id,),
@@ -98,6 +99,7 @@ def complete_pickup(
                     SELECT COUNT(*) AS pending_count
                     FROM public.participations
                     WHERE post_id = %s
+                      AND removed_at IS NULL
                       AND pickup_completed_at IS NULL
                     """,
                     (participation["post_id"],),
@@ -160,7 +162,9 @@ def get_post_pickups(
                     p.pickup_completed_at IS NOT NULL AS pickup_completed,
                     p.pickup_completed_at
                 FROM public.posts AS post
-                LEFT JOIN public.participations AS p ON p.post_id = post.id
+                LEFT JOIN public.participations AS p
+                    ON p.post_id = post.id
+                   AND p.removed_at IS NULL
                 LEFT JOIN public.users AS u ON u.id = p.user_id
                 WHERE post.id = %s
                 ORDER BY p.created_at, p.id

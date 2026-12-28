@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:frontend/core/api/api_exception.dart';
 import 'package:frontend/core/api/dormn_api.dart';
+import 'package:frontend/features/chat/chat_unread_controller.dart';
 import 'package:frontend/features/posts/post_detail_page.dart';
 import 'package:frontend/features/posts/post_list_page.dart';
 import 'package:frontend/models/participation_history.dart';
@@ -40,15 +41,17 @@ Post _post(
   participantCount: 3,
 );
 
-ParticipationHistory _history(Post post) => ParticipationHistory(
-  post: post,
-  participationId: post.id + 100,
-  quantity: 2,
-  settlementId: null,
-  settlementAmount: null,
-  paymentStatus: null,
-  pickupCompletedAt: null,
-);
+ParticipationHistory _history(Post post, {bool wasRemoved = false}) =>
+    ParticipationHistory(
+      post: post,
+      participationId: post.id + 100,
+      quantity: 2,
+      wasRemoved: wasRemoved,
+      settlementId: null,
+      settlementAmount: null,
+      paymentStatus: null,
+      pickupCompletedAt: null,
+    );
 
 class _FeedApi extends DormNApi {
   _FeedApi({required this.posts, this.participationsByToken = const {}});
@@ -107,6 +110,11 @@ void _useTallViewport(WidgetTester tester) {
   addTearDown(tester.view.resetDevicePixelRatio);
 }
 
+Future<void> _disposeFeedAndUnreadTimer(WidgetTester tester) async {
+  await tester.pumpWidget(const SizedBox.shrink());
+  ChatUnreadController.instance.dispose();
+}
+
 void main() {
   testWidgets(
     'feed actions cover every post status, participation, and author',
@@ -154,6 +162,7 @@ void main() {
       expect(find.text('상세보기'), findsNWidgets(4));
       expect(find.text('상태 확인 필요'), findsNothing);
       expect(api.participationCalls, 1);
+      await _disposeFeedAndUnreadTimer(tester);
     },
   );
 
@@ -173,6 +182,32 @@ void main() {
     expect(find.text('참여완료'), findsNothing);
     expect(find.text('관리하기'), findsNothing);
     expect(api.participationCalls, 0);
+    await _disposeFeedAndUnreadTimer(tester);
+  });
+
+  testWidgets('removed participant is shown as excluded and cannot rejoin', (
+    tester,
+  ) async {
+    final post = _post(1, 'RECRUITING');
+    final api = _FeedApi(
+      posts: [post],
+      participationsByToken: {
+        'token-a': [_history(post, wasRemoved: true)],
+      },
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PostListPage(
+          api: api,
+          identityProvider: () => _identity(_userA, 'token-a'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('참여 제외'), findsOneWidget);
+    expect(find.text('참여하기'), findsNothing);
+    await _disposeFeedAndUnreadTimer(tester);
   });
 
   testWidgets('expired recruiting post no longer advertises participation', (
@@ -194,6 +229,7 @@ void main() {
     expect(find.text('● 마감 처리 중'), findsOneWidget);
     expect(find.text('참여하기'), findsNothing);
     expect(find.text('상세보기'), findsOneWidget);
+    await _disposeFeedAndUnreadTimer(tester);
   });
 
   testWidgets('participation lookup failure remains unknown and can retry', (
@@ -220,6 +256,7 @@ void main() {
     expect(api.participationCalls, 2);
     expect(find.text('참여하기'), findsOneWidget);
     expect(find.text('상태 확인 필요'), findsNothing);
+    await _disposeFeedAndUnreadTimer(tester);
   });
 
   testWidgets('returning from detail refreshes participation state', (
@@ -251,6 +288,7 @@ void main() {
     expect(api.participationCalls, 2);
     expect(find.text('참여완료'), findsOneWidget);
     expect(find.text('참여하기'), findsNothing);
+    await _disposeFeedAndUnreadTimer(tester);
   });
 
   testWidgets(
@@ -291,6 +329,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('참여하기'), findsOneWidget);
       expect(api.tokensUsed, ['token-a', 'token-b']);
+      await _disposeFeedAndUnreadTimer(tester);
     },
   );
 }

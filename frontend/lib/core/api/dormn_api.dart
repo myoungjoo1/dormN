@@ -206,6 +206,17 @@ class DormNApi {
     return ChatRoom.fromJson(Map<String, dynamic>.from(data));
   }
 
+  Future<void> removeGroupParticipant({
+    required int postId,
+    required String userId,
+    required String accessToken,
+  }) async {
+    await delete(
+      '/posts/$postId/participants/$userId',
+      headers: {'Authorization': 'Bearer $accessToken'},
+    );
+  }
+
   Future<List<ChatMessage>> getRoomMessages({
     required int roomId,
     required String accessToken,
@@ -235,6 +246,18 @@ class DormNApi {
               ChatMessage.fromJson(Map<String, dynamic>.from(message as Map)),
         )
         .toList();
+  }
+
+  Future<void> markChatRoomRead({
+    required int roomId,
+    required int lastReadMessageId,
+    required String accessToken,
+  }) async {
+    await post(
+      '/chat/rooms/$roomId/read',
+      headers: {'Authorization': 'Bearer $accessToken'},
+      body: {'last_read_message_id': lastReadMessageId},
+    );
   }
 
   Future<ChatMessage> sendChatMessage({

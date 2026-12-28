@@ -10,6 +10,7 @@ import '../auth/login_page.dart';
 import '../mypage/mypage_page.dart';
 import '../mypage/purchase_history_page.dart';
 import 'chat_room_page.dart';
+import 'chat_unread_controller.dart';
 import 'user_search_page.dart';
 
 const _blue = Color(0xFF3156D9);
@@ -119,6 +120,7 @@ class _ChatRoomListPageState extends State<ChatRoomListPage> {
         _rooms = rooms;
         _isLoading = false;
       });
+      ChatUnreadController.instance.updateRooms(rooms);
     } on ApiException catch (error) {
       if (!mounted || requestVersion != _roomsRequestVersion) return;
       setState(() {
@@ -238,7 +240,7 @@ class _ChatRoomListPageState extends State<ChatRoomListPage> {
         selectedIndex: 2,
         onDestinationSelected: _selectNavigation,
         indicatorColor: const Color(0xFFE5EAFE),
-        destinations: const [
+        destinations: [
           NavigationDestination(
             icon: Icon(Icons.shopping_bag_outlined),
             selectedIcon: Icon(Icons.shopping_bag),
@@ -250,8 +252,8 @@ class _ChatRoomListPageState extends State<ChatRoomListPage> {
             label: '참여내역',
           ),
           NavigationDestination(
-            icon: Icon(Icons.chat_bubble_outline),
-            selectedIcon: Icon(Icons.chat_bubble),
+            icon: ChatUnreadBadge(child: Icon(Icons.chat_bubble_outline)),
+            selectedIcon: ChatUnreadBadge(child: Icon(Icons.chat_bubble)),
             label: '기숙사톡',
           ),
           NavigationDestination(
@@ -384,7 +386,11 @@ class _ChatRoomCard extends StatelessWidget {
     final title = isGroup
         ? room.productName ?? '공동구매 채팅방'
         : room.otherUserRoomNumber ?? '1:1 채팅';
-    final subtitle = isGroup ? '공동구매 참여자 단체 채팅방' : '1:1 채팅방';
+    final subtitle = room.isRemoved
+        ? '참여에서 제외됨 · 이전 메시지만 확인 가능'
+        : isGroup
+        ? '공동구매 참여자 단체 채팅방'
+        : '1:1 채팅방';
 
     return Material(
       color: Colors.white,
@@ -405,9 +411,12 @@ class _ChatRoomCard extends StatelessWidget {
                       : const Color(0xFFEAF8F0),
                   shape: BoxShape.circle,
                 ),
-                child: Icon(
-                  isGroup ? Icons.groups_rounded : Icons.person_rounded,
-                  color: isGroup ? _blue : const Color(0xFF29945B),
+                child: ChatUnreadBadge(
+                  roomId: room.id,
+                  child: Icon(
+                    isGroup ? Icons.groups_rounded : Icons.person_rounded,
+                    color: isGroup ? _blue : const Color(0xFF29945B),
+                  ),
                 ),
               ),
               const SizedBox(width: 12),

@@ -24,6 +24,7 @@ def create_settlements(conn, post_id: int, total_price: int, total_quantity: int
             SELECT id, quantity
             FROM participations
             WHERE post_id = %s
+              AND removed_at IS NULL
             """,
             (post_id,),
         )
@@ -91,6 +92,7 @@ def finalize_recruitment(
             SELECT COALESCE(SUM(quantity), 0) AS participant_quantity
             FROM participations
             WHERE post_id = %s
+              AND removed_at IS NULL
             """,
             (post_id,),
         )

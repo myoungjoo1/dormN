@@ -616,6 +616,19 @@ class _LocationVerificationPageState extends State<LocationVerificationPage>
                     '위치 정보는 버튼을 누를 때 한 번만 서버에 전달해 인증에 사용합니다. '
                     'GPS 좌표는 화면에 표시하거나 장기간 저장하지 않습니다.',
               ),
+              if (_profile?.dormVerified != true) ...[
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: TextButton.icon(
+                    onPressed: _isMeasuring
+                        ? null
+                        : () => Navigator.of(context).pop(false),
+                    icon: const Icon(Icons.schedule_rounded),
+                    label: const Text('나중에 하기'),
+                  ),
+                ),
+              ],
             ],
           ),
         ),

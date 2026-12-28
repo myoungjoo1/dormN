@@ -13,10 +13,15 @@ from app.routers.chat import (
     get_chat_rooms,
     get_post_chat,
     get_room_messages,
+    mark_chat_room_read,
     send_chat_message,
     websocket_chat,
 )
-from app.schemas.chat import ChatMessageCreateRequest, ChatMessageResponse
+from app.schemas.chat import (
+    ChatMessageCreateRequest,
+    ChatMessageResponse,
+    ChatRoomReadRequest,
+)
 
 
 CURRENT_USER_ID = UUID("11111111-1111-1111-1111-111111111111")
@@ -89,7 +94,13 @@ def verified_user():
     return {"room_number": "717-1", "dorm_verified": True}
 
 
-def room_row(room_type="GROUP", post_id=10, product_name="햇반 24개"):
+def room_row(
+    room_type="GROUP",
+    post_id=10,
+    product_name="햇반 24개",
+    unread_count=0,
+    is_removed=False,
+):
     return {
         "id": 100,
         "room_type": room_type,
@@ -100,6 +111,8 @@ def room_row(room_type="GROUP", post_id=10, product_name="햇반 24개"):
         "dm_room_a": "717-1",
         "dm_room_b": "717-2",
         "created_at": ROOM_CREATED_AT,
+        "unread_count": unread_count,
+        "is_removed": is_removed,
     }
 
 
@@ -108,6 +121,8 @@ def accessible_room(
     group_access=True,
     dm_access=False,
     room_type="GROUP",
+    member_removed_at=None,
+    member_removed_message_id=None,
 ):
     return {
         "id": 100,
@@ -116,6 +131,8 @@ def accessible_room(
         "post_status": post_status,
         "group_access": group_access,
         "dm_access": dm_access,
+        "member_removed_at": member_removed_at,
+        "member_removed_message_id": member_removed_message_id,
     }
 
 
@@ -234,7 +251,7 @@ class ChatRoomTest(unittest.TestCase):
         self.assertIn("WHEN m.deleted_at IS NULL THEN m.body", query)
         self.assertEqual(
             params,
-            ("삭제된 메시지입니다.", 100, 100, 100, 50),
+            ("삭제된 메시지입니다.", 100, None, None, 100, 100, 50),
         )
 
     def test_initial_message_page_accepts_missing_before_id(self):
@@ -257,7 +274,84 @@ class ChatRoomTest(unittest.TestCase):
         self.assertIn("ORDER BY m.id DESC", query)
         self.assertEqual(
             params,
-            ("삭제된 메시지입니다.", 100, None, None, 50),
+            ("삭제된 메시지입니다.", 100, None, None, None, None, 50),
+        )
+
+    def test_removed_participant_can_only_query_history_through_removal_message(self):
+        removed_at = datetime.now(timezone.utc)
+        connection = FakeConnection(
+            fetchone_rows=[
+                verified_user(),
+                accessible_room(
+                    group_access=False,
+                    member_removed_at=removed_at,
+                    member_removed_message_id=120,
+                ),
+            ],
+            fetchall_rows=[message_row(120, "제외 안내"), message_row(119)],
+        )
+
+        with patch("app.routers.chat.get_connection", return_value=connection):
+            result = get_room_messages(100, current_user_id=CURRENT_USER_ID)
+
+        self.assertEqual([message.id for message in result["data"]], [120, 119])
+        query, params = connection.cursor_instance.calls[-1]
+        self.assertIn("m.id <= %s", query)
+        self.assertEqual(params[2:4], (120, 120))
+
+    def test_removed_participant_cannot_send_to_group_chat(self):
+        connection = FakeConnection(
+            fetchone_rows=[
+                verified_user(),
+                accessible_room(
+                    group_access=False,
+                    member_removed_at=datetime.now(timezone.utc),
+                    member_removed_message_id=120,
+                ),
+            ]
+        )
+
+        with patch("app.routers.chat.get_connection", return_value=connection):
+            with self.assertRaises(HTTPException) as context:
+                send_chat_message(
+                    100,
+                    ChatMessageCreateRequest(body="blocked"),
+                    BackgroundTasks(),
+                    CURRENT_USER_ID,
+                )
+
+        self.assertEqual(context.exception.code, "CHAT_PARTICIPANT_REMOVED")
+        self.assertFalse(
+            any("INSERT INTO public.chat_messages" in query for query, _ in connection.cursor_instance.calls)
+        )
+
+    def test_removed_participant_cannot_advance_read_cursor_past_removal(self):
+        connection = FakeConnection(
+            fetchone_rows=[
+                verified_user(),
+                accessible_room(
+                    group_access=False,
+                    member_removed_at=datetime.now(timezone.utc),
+                    member_removed_message_id=120,
+                ),
+            ]
+        )
+
+        with patch("app.routers.chat.get_connection", return_value=connection):
+            with self.assertRaises(HTTPException) as context:
+                mark_chat_room_read(
+                    100,
+                    ChatRoomReadRequest(last_read_message_id=121),
+                    CURRENT_USER_ID,
+                )
+
+        self.assertEqual(context.exception.code, "CHAT_READ_CURSOR_INVALID")
+        self.assertEqual(len(connection.cursor_instance.calls), 2)
+        self.assertFalse(
+            any(
+                "INSERT INTO public.chat_room_reads" in query
+                for query, _ in connection.cursor_instance.calls
+            )
         )
 
     def test_completed_and_cancelled_group_rooms_reject_message_deletion(self):
@@ -487,6 +581,29 @@ class ChatRoomTest(unittest.TestCase):
         self.assertFalse(websocket.accepted)
         self.assertEqual(websocket.closed_code, 1008)
 
+    def test_websocket_rejects_removed_group_participant(self):
+        websocket = FakeWebSocket({"authorization": "Bearer access-token"})
+        connection = FakeConnection(
+            fetchone_rows=[
+                verified_user(),
+                accessible_room(
+                    group_access=False,
+                    member_removed_at=datetime.now(timezone.utc),
+                    member_removed_message_id=120,
+                ),
+            ]
+        )
+
+        with patch("app.routers.chat.get_current_user_id", return_value=CURRENT_USER_ID), patch(
+            "app.routers.chat.get_connection", return_value=connection
+        ):
+            import asyncio
+
+            asyncio.run(websocket_chat(websocket, 100))
+
+        self.assertFalse(websocket.accepted)
+        self.assertEqual(websocket.closed_code, 1008)
+
     def test_websocket_broadcast_is_limited_to_one_room(self):
         async def run_test():
             manager = ConnectionManager()
@@ -500,6 +617,22 @@ class ChatRoomTest(unittest.TestCase):
 
             self.assertEqual(first_room.sent, [{"data": {"body": "안녕하세요"}}])
             self.assertEqual(other_room.sent, [])
+
+        import asyncio
+
+        asyncio.run(run_test())
+
+    def test_websocket_disconnects_a_participant_after_group_removal(self):
+        async def run_test():
+            manager = ConnectionManager()
+            removed_user = FakeWebSocket()
+            await manager.connect(100, CURRENT_USER_ID, removed_user)
+
+            with patch("app.routers.chat._has_chat_access", return_value=False):
+                await manager.broadcast(100, {"data": {"body": "later message"}})
+
+            self.assertEqual(removed_user.sent, [])
+            self.assertEqual(manager._connections, {})
 
         import asyncio
 
@@ -689,9 +822,106 @@ class ChatRoomTest(unittest.TestCase):
         self.assertEqual(len(result["data"]), 2)
         self.assertEqual(result["data"][0].product_name, "햇반 24개")
         self.assertEqual(result["data"][1].other_user_room_number, "717-2")
+        self.assertEqual(result["data"][0].unread_count, 0)
         self.assertIn(
             "chat_room_members",
             connection.cursor_instance.calls[-1][0],
+        )
+
+    def test_chat_room_list_counts_unread_other_user_and_system_messages(self):
+        connection = FakeConnection(
+            fetchone_rows=[verified_user()],
+            fetchall_rows=[room_row(unread_count=3)],
+        )
+
+        with patch("app.routers.chat.get_connection", return_value=connection):
+            result = get_chat_rooms(CURRENT_USER_ID)
+
+        query, params = connection.cursor_instance.calls[-1]
+        self.assertEqual(result["data"][0].unread_count, 3)
+        self.assertIn("chat_room_reads", query)
+        self.assertIn("unread.deleted_at IS NULL", query)
+        self.assertIn("unread.sender_id IS DISTINCT FROM %s", query)
+        self.assertEqual(params, (CURRENT_USER_ID,) * 6)
+
+    def test_chat_room_list_keeps_removed_group_as_read_only_history(self):
+        connection = FakeConnection(
+            fetchone_rows=[verified_user()],
+            fetchall_rows=[room_row(is_removed=True)],
+        )
+
+        with patch("app.routers.chat.get_connection", return_value=connection):
+            result = get_chat_rooms(CURRENT_USER_ID)
+
+        self.assertTrue(result["data"][0].is_removed)
+        query, _ = connection.cursor_instance.calls[-1]
+        self.assertIn("current_participation.removed_at IS NOT NULL", query)
+        self.assertIn("unread.id <= current_participation.removed_chat_message_id", query)
+
+    def test_opening_room_advances_read_cursor_monotonically(self):
+        connection = FakeConnection(
+            fetchone_rows=[
+                verified_user(),
+                accessible_room(),
+                {"id": 123},
+                {"last_read_message_id": 123},
+            ]
+        )
+
+        with patch("app.routers.chat.get_connection", return_value=connection):
+            result = mark_chat_room_read(
+                100,
+                ChatRoomReadRequest(last_read_message_id=123),
+                CURRENT_USER_ID,
+            )
+
+        self.assertEqual(result["data"].room_id, 100)
+        self.assertEqual(result["data"].last_read_message_id, 123)
+        query, params = connection.cursor_instance.calls[-1]
+        self.assertIn("GREATEST", query)
+        self.assertEqual(params, (100, CURRENT_USER_ID, 123))
+
+    def test_read_cursor_must_reference_a_message_in_the_room(self):
+        connection = FakeConnection(
+            fetchone_rows=[verified_user(), accessible_room(), None]
+        )
+
+        with patch("app.routers.chat.get_connection", return_value=connection):
+            with self.assertRaises(HTTPException) as context:
+                mark_chat_room_read(
+                    100,
+                    ChatRoomReadRequest(last_read_message_id=123),
+                    CURRENT_USER_ID,
+                )
+
+        self.assertEqual(context.exception.status_code, 422)
+        self.assertEqual(context.exception.code, "CHAT_READ_CURSOR_INVALID")
+        self.assertFalse(
+            any(
+                "INSERT INTO public.chat_room_reads" in query
+                for query, _ in connection.cursor_instance.calls
+            )
+        )
+
+    def test_non_member_cannot_mark_room_read(self):
+        connection = FakeConnection(
+            fetchone_rows=[verified_user(), accessible_room(group_access=False)]
+        )
+
+        with patch("app.routers.chat.get_connection", return_value=connection):
+            with self.assertRaises(HTTPException) as context:
+                mark_chat_room_read(
+                    100,
+                    ChatRoomReadRequest(last_read_message_id=123),
+                    CURRENT_USER_ID,
+                )
+
+        self.assertEqual(context.exception.status_code, 403)
+        self.assertFalse(
+            any(
+                "chat_room_reads" in query
+                for query, _ in connection.cursor_instance.calls
+            )
         )
 
 

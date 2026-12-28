@@ -486,6 +486,16 @@ class _ParticipationSummary extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (item.wasRemoved) {
+      return Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        children: [
+          _InfoPill(label: '${item.quantity}${item.post.quantityUnitLabel} 참여'),
+          const _InfoPill(label: '모집자와 합의 후 참여 제외'),
+        ],
+      );
+    }
     final settlement = item.settlementAmount == null
         ? '정산 전'
         : '${_formatNumber(item.settlementAmount!)}원';

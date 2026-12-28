@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/api/api_exception.dart';
 import '../../core/api/dormn_api.dart';
 import '../../models/user_profile.dart';
+import '../chat/chat_unread_controller.dart';
 import '../auth/login_page.dart';
 import '../chat/chat_room_list_page.dart';
 import 'dorm_verification_page.dart';
@@ -335,7 +336,7 @@ class _MypagePageState extends State<MypagePage> {
         selectedIndex: 3,
         onDestinationSelected: _selectNavigation,
         indicatorColor: const Color(0xFFE5EAFE),
-        destinations: const [
+        destinations: [
           NavigationDestination(
             icon: Icon(Icons.shopping_bag_outlined),
             selectedIcon: Icon(Icons.shopping_bag),
@@ -347,8 +348,8 @@ class _MypagePageState extends State<MypagePage> {
             label: '참여내역',
           ),
           NavigationDestination(
-            icon: Icon(Icons.chat_bubble_outline),
-            selectedIcon: Icon(Icons.chat_bubble),
+            icon: ChatUnreadBadge(child: Icon(Icons.chat_bubble_outline)),
+            selectedIcon: ChatUnreadBadge(child: Icon(Icons.chat_bubble)),
             label: '기숙사톡',
           ),
           NavigationDestination(

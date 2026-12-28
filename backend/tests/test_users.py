@@ -9,6 +9,7 @@ from psycopg.errors import UniqueViolation
 from pydantic import ValidationError
 
 from app.routers.users import (
+    get_my_participations,
     get_settlement_account,
     search_users,
     update_me,
@@ -245,6 +246,45 @@ class UserUpdateTest(unittest.TestCase):
             upsert_settlement_account(account, USER_ID)
 
         self.assertEqual(connection.cursor_instance.calls[0][1][0], USER_ID)
+
+    def test_participation_history_keeps_removed_record_but_excludes_its_quantity(self):
+        row = {
+            "id": 10,
+            "author_id": USER_ID,
+            "product_name": "공동구매",
+            "product_url": None,
+            "image_url": None,
+            "total_price": 12000,
+            "quantity_unit": "PIECE",
+            "total_quantity": 12,
+            "host_quantity": 2,
+            "deadline": datetime(2026, 12, 30, tzinfo=timezone.utc),
+            "pickup_location": "로비",
+            "shortfall_policy": "KEEP_BY_HOST",
+            "status": "RECRUITING",
+            "created_at": datetime(2026, 12, 29, tzinfo=timezone.utc),
+            "author_room_number": "717-1",
+            "joined_quantity": 1,
+            "remaining_quantity": 9,
+            "participant_count": 1,
+            "participation_id": 55,
+            "quantity": 3,
+            "was_removed": True,
+            "settlement_id": None,
+            "settlement_amount": None,
+            "payment_status": None,
+            "pickup_completed_at": None,
+        }
+        connection = SearchConnection([], [row])
+
+        with patch("app.routers.users.get_connection", return_value=connection):
+            result = get_my_participations(USER_ID)
+
+        self.assertEqual(len(result["data"]), 1)
+        self.assertTrue(result["data"][0].was_removed)
+        query = connection.cursor_instance.calls[0][0]
+        self.assertIn("mine.removed_at IS NOT NULL AS was_removed", query)
+        self.assertIn("AND all_participations.removed_at IS NULL", query)
 
     def test_account_query_uses_only_authenticated_user_id(self):
         connection = FakeConnection(row=settlement_account_row())

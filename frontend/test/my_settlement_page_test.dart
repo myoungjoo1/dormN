@@ -119,6 +119,13 @@ class _SettlementApi extends DormNApi {
   }) async => [];
 
   @override
+  Future<void> markChatRoomRead({
+    required int roomId,
+    required int lastReadMessageId,
+    required String accessToken,
+  }) async {}
+
+  @override
   Future<PickupCompletion> completePickup({
     required int participationId,
     required String accessToken,

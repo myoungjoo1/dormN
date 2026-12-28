@@ -277,6 +277,7 @@ def update_post_status(
                     LEFT JOIN public.settlements AS s
                         ON s.participation_id = p.id
                     WHERE p.post_id = %s
+                      AND p.removed_at IS NULL
                       AND (
                           s.id IS NULL
                           OR s.payment_status != 'CONFIRMED'
@@ -297,6 +298,7 @@ def update_post_status(
                     SELECT COUNT(*) AS pending_count
                     FROM public.participations
                     WHERE post_id = %s
+                      AND removed_at IS NULL
                       AND pickup_completed_at IS NULL
                     """,
                     (post_id,),
@@ -384,7 +386,9 @@ def get_posts():
                     COUNT(part.id)::INTEGER AS participant_count
                 FROM public.posts AS p
                 JOIN public.users AS u ON u.id = p.author_id
-                LEFT JOIN public.participations AS part ON part.post_id = p.id
+                LEFT JOIN public.participations AS part
+                    ON part.post_id = p.id
+                   AND part.removed_at IS NULL
                 GROUP BY p.id, u.room_number
                 ORDER BY p.created_at DESC
                 """
@@ -425,7 +429,9 @@ def get_post(post_id: int):
                     COUNT(part.id)::INTEGER AS participant_count
                 FROM public.posts AS p
                 JOIN public.users AS u ON u.id = p.author_id
-                LEFT JOIN public.participations AS part ON part.post_id = p.id
+                LEFT JOIN public.participations AS part
+                    ON part.post_id = p.id
+                   AND part.removed_at IS NULL
                 WHERE p.id = %s
                 GROUP BY p.id, u.room_number
                 """,

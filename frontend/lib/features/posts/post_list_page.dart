@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/api/api_exception.dart';
 import '../../core/api/dormn_api.dart';
 import '../../models/post.dart';
+import '../chat/chat_unread_controller.dart';
 import '../auth/login_page.dart';
 import '../chat/chat_room_list_page.dart';
 import '../mypage/mypage_page.dart';
@@ -44,6 +45,7 @@ class _PostListPageState extends State<PostListPage>
   String? _postsError;
   bool _isPostsLoading = true;
   Set<int>? _joinedPostIds;
+  Set<int> _removedPostIds = {};
   String? _participationError;
   int _selectedFilter = 0;
   String? _activeUserId;
@@ -110,6 +112,7 @@ class _PostListPageState extends State<PostListPage>
       _roomNumber = null;
       _dormVerified = null;
       _joinedPostIds = identity == null ? <int>{} : null;
+      _removedPostIds = {};
       _participationError = null;
     });
 
@@ -220,6 +223,7 @@ class _PostListPageState extends State<PostListPage>
       if (!mounted) return;
       setState(() {
         _joinedPostIds = <int>{};
+        _removedPostIds = {};
         _participationError = null;
       });
       return;
@@ -239,7 +243,14 @@ class _PostListPageState extends State<PostListPage>
         return;
       }
       setState(() {
-        _joinedPostIds = participations.map((item) => item.post.id).toSet();
+        _joinedPostIds = participations
+            .where((item) => !item.wasRemoved)
+            .map((item) => item.post.id)
+            .toSet();
+        _removedPostIds = participations
+            .where((item) => item.wasRemoved)
+            .map((item) => item.post.id)
+            .toSet();
         _participationError = null;
       });
     } catch (error) {
@@ -262,15 +273,17 @@ class _PostListPageState extends State<PostListPage>
     final identity = _currentIdentity();
     final isAuthor = identity?.userId == post.authorId;
     final isJoined = _joinedPostIds?.contains(post.id) == true;
+    final wasRemoved = _removedPostIds.contains(post.id);
 
     switch (post.status) {
       case 'COMPLETED':
       case 'CANCELLED':
-        return _PostAction.detail;
+        return wasRemoved ? _PostAction.removed : _PostAction.detail;
       case 'RECRUITING':
         if (isAuthor) return _PostAction.manage;
         if (_joinedPostIds == null) return _PostAction.unknown;
         if (isJoined) return _PostAction.joined;
+        if (wasRemoved) return _PostAction.removed;
         return post.deadline.isAfter(DateTime.now())
             ? _PostAction.join
             : _PostAction.detail;
@@ -280,7 +293,8 @@ class _PostListPageState extends State<PostListPage>
       case 'PICKUP':
         if (isAuthor) return _PostAction.manage;
         if (_joinedPostIds == null) return _PostAction.unknown;
-        return isJoined ? _PostAction.joined : _PostAction.detail;
+        if (isJoined) return _PostAction.joined;
+        return wasRemoved ? _PostAction.removed : _PostAction.detail;
       default:
         return _PostAction.detail;
     }
@@ -395,7 +409,7 @@ class _PostListPageState extends State<PostListPage>
           if (index == 3) _openMypage();
         },
         indicatorColor: const Color(0xFFE5EAFE),
-        destinations: const [
+        destinations: [
           NavigationDestination(
             icon: Icon(Icons.shopping_bag_outlined),
             selectedIcon: Icon(Icons.shopping_bag),
@@ -407,8 +421,8 @@ class _PostListPageState extends State<PostListPage>
             label: '참여내역',
           ),
           NavigationDestination(
-            icon: Icon(Icons.chat_bubble_outline),
-            selectedIcon: Icon(Icons.chat_bubble),
+            icon: ChatUnreadBadge(child: Icon(Icons.chat_bubble_outline)),
+            selectedIcon: ChatUnreadBadge(child: Icon(Icons.chat_bubble)),
             label: '기숙사톡',
           ),
           NavigationDestination(
@@ -655,12 +669,13 @@ class _FilterRow extends StatelessWidget {
   }
 }
 
-enum _PostAction { join, joined, manage, detail, unknown }
+enum _PostAction { join, joined, removed, manage, detail, unknown }
 
 extension on _PostAction {
   String get label => switch (this) {
     _PostAction.join => '참여하기',
     _PostAction.joined => '참여완료',
+    _PostAction.removed => '참여 제외',
     _PostAction.manage => '관리하기',
     _PostAction.detail => '상세보기',
     _PostAction.unknown => '상태 확인 필요',
@@ -686,6 +701,7 @@ class _PostCard extends StatelessWidget {
     final actionBackground = switch (action) {
       _PostAction.join => _blue,
       _PostAction.joined => const Color(0xFFE4F6E9),
+      _PostAction.removed => const Color(0xFFF0F2F8),
       _PostAction.manage => const Color(0xFFE5EAFE),
       _PostAction.detail => const Color(0xFFF0F2F8),
       _PostAction.unknown => const Color(0xFFFFF2D6),
@@ -693,6 +709,7 @@ class _PostCard extends StatelessWidget {
     final actionForeground = switch (action) {
       _PostAction.join => Colors.white,
       _PostAction.joined => const Color(0xFF23783E),
+      _PostAction.removed => const Color(0xFF697386),
       _PostAction.manage => _blue,
       _PostAction.detail => const Color(0xFF4E5568),
       _PostAction.unknown => const Color(0xFF8A5A00),
@@ -700,6 +717,7 @@ class _PostCard extends StatelessWidget {
     final actionIcon = switch (action) {
       _PostAction.join => Icons.add_circle_outline,
       _PostAction.joined => Icons.check_circle,
+      _PostAction.removed => Icons.person_off_outlined,
       _PostAction.manage => Icons.tune,
       _PostAction.detail => Icons.chevron_right,
       _PostAction.unknown => Icons.help_outline,

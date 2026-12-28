@@ -79,6 +79,20 @@ class MyParticipationTest(unittest.TestCase):
         self.assertIsNone(participation.participation_id)
         self.assertIsNone(participation.quantity)
 
+    def test_returns_removed_history_without_marking_user_as_joined(self):
+        participation, _ = self.call_endpoint(
+            {
+                "is_joined": False,
+                "participation_id": 55,
+                "quantity": 3,
+                "was_removed": True,
+            }
+        )
+
+        self.assertFalse(participation.is_joined)
+        self.assertTrue(participation.was_removed)
+        self.assertEqual(participation.participation_id, 55)
+
     def test_missing_post_returns_not_found(self):
         with self.assertRaises(HTTPException) as context:
             self.call_endpoint(None)

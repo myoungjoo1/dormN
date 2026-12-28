@@ -13,6 +13,8 @@ from app.database import get_connection
 from app.schemas.chat import (
     ChatMessageCreateRequest,
     ChatMessageResponse,
+    ChatRoomReadRequest,
+    ChatRoomReadResponse,
     ChatRoomResponse,
 )
 
@@ -95,7 +97,13 @@ def _require_verified_user(cursor, user_id: UUID):
     return user
 
 
-def _get_accessible_room(cursor, room_id: int, current_user_id: UUID):
+def _get_accessible_room(
+    cursor,
+    room_id: int,
+    current_user_id: UUID,
+    *,
+    allow_removed_read: bool = False,
+):
     cursor.execute(
         """
         SELECT
@@ -112,9 +120,12 @@ def _get_accessible_room(cursor, room_id: int, current_user_id: UUID):
                         FROM public.participations AS part
                         WHERE part.post_id = r.post_id
                           AND part.user_id = %s
+                          AND part.removed_at IS NULL
                     )
                 )
             ) AS group_access,
+            current_participation.removed_at AS member_removed_at,
+            current_participation.removed_chat_message_id AS member_removed_message_id,
             (
                 r.room_type = 'DM'
                 AND EXISTS (
@@ -126,16 +137,40 @@ def _get_accessible_room(cursor, room_id: int, current_user_id: UUID):
             ) AS dm_access
         FROM public.chat_rooms AS r
         LEFT JOIN public.posts AS p ON p.id = r.post_id
+        LEFT JOIN public.participations AS current_participation
+          ON current_participation.post_id = r.post_id
+         AND current_participation.user_id = %s
         WHERE r.id = %s
         """,
-        (current_user_id, current_user_id, current_user_id, room_id),
+        (
+            current_user_id,
+            current_user_id,
+            current_user_id,
+            current_user_id,
+            room_id,
+        ),
     )
     room = cursor.fetchone()
 
     if room is None:
         raise ApiException(404, "CHAT_ROOM_NOT_FOUND", "Chat room not found")
 
-    if room["room_type"] == "GROUP" and not room["group_access"]:
+    is_removed_member = (
+        room["room_type"] == "GROUP"
+        and room.get("member_removed_at") is not None
+        and room.get("member_removed_message_id") is not None
+    )
+    if (
+        room["room_type"] == "GROUP"
+        and not room["group_access"]
+        and not (allow_removed_read and is_removed_member)
+    ):
+        if is_removed_member:
+            raise ApiException(
+                403,
+                "CHAT_PARTICIPANT_REMOVED",
+                "Removed participants can only read messages up to removal",
+            )
         raise ApiException(
             403,
             "CHAT_ACCESS_FORBIDDEN",
@@ -149,6 +184,35 @@ def _get_accessible_room(cursor, room_id: int, current_user_id: UUID):
         )
 
     return room
+
+
+def _lock_group_post_for_chat(
+    cursor,
+    room_id: int,
+    current_user_id: UUID,
+) -> None:
+    """Serialize group chat writes with join, removal, and recruitment close."""
+    cursor.execute(
+        """
+        SELECT post.id
+        FROM public.chat_rooms AS room
+        JOIN public.posts AS post ON post.id = room.post_id
+        WHERE room.id = %s
+          AND room.room_type = 'GROUP'
+          AND (
+              post.author_id = %s
+              OR EXISTS (
+                  SELECT 1
+                  FROM public.participations AS participation
+                  WHERE participation.post_id = post.id
+                    AND participation.user_id = %s
+                    AND participation.removed_at IS NULL
+              )
+          )
+        FOR UPDATE OF post
+        """,
+        (room_id, current_user_id, current_user_id),
+    )
 
 
 def _has_chat_access(room_id: int, user_id: UUID) -> bool:
@@ -212,6 +276,8 @@ def _room_response(row, current_user_id: UUID) -> ChatRoomResponse:
         other_user_id=other_user_id,
         other_user_room_number=other_user_room_number,
         created_at=row["created_at"],
+        unread_count=row.get("unread_count", 0),
+        is_removed=row.get("is_removed", False),
     )
 
 
@@ -229,6 +295,7 @@ def send_chat_message(
     with get_connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             current_user = _require_verified_user(cursor, current_user_id)
+            _lock_group_post_for_chat(cursor, room_id, current_user_id)
             room = _get_accessible_room(cursor, room_id, current_user_id)
 
             if room["room_type"] == "GROUP" and room["post_status"] in {
@@ -297,6 +364,7 @@ def delete_chat_message(
     with get_connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             current_user = _require_verified_user(cursor, current_user_id)
+            _lock_group_post_for_chat(cursor, room_id, current_user_id)
             room = _get_accessible_room(cursor, room_id, current_user_id)
 
             if room["room_type"] == "GROUP" and room["post_status"] in {
@@ -409,7 +477,12 @@ def get_room_messages(
     with get_connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             _require_verified_user(cursor, current_user_id)
-            _get_accessible_room(cursor, room_id, current_user_id)
+            room = _get_accessible_room(
+                cursor,
+                room_id,
+                current_user_id,
+                allow_removed_read=True,
+            )
 
             cursor.execute(
                 """
@@ -427,16 +500,108 @@ def get_room_messages(
                 FROM public.chat_messages AS m
                 LEFT JOIN public.users AS u ON u.id = m.sender_id
                 WHERE m.room_id = %s
+                  AND (%s::BIGINT IS NULL OR m.id <= %s)
                   AND (%s::BIGINT IS NULL OR m.id < %s)
                 ORDER BY m.id DESC
                 LIMIT %s
                 """,
-                (DELETED_MESSAGE_BODY, room_id, before_id, before_id, limit),
+                (
+                    DELETED_MESSAGE_BODY,
+                    room_id,
+                    (
+                        room.get("member_removed_message_id")
+                        if room.get("member_removed_at") is not None
+                        else None
+                    ),
+                    (
+                        room.get("member_removed_message_id")
+                        if room.get("member_removed_at") is not None
+                        else None
+                    ),
+                    before_id,
+                    before_id,
+                    limit,
+                ),
             )
             rows = cursor.fetchall()
 
     return {
         "data": [ChatMessageResponse.model_validate(row) for row in rows]
+    }
+
+
+@router.post(
+    "/chat/rooms/{room_id}/read",
+    response_model=ApiResponse[ChatRoomReadResponse],
+)
+def mark_chat_room_read(
+    room_id: int,
+    request: ChatRoomReadRequest,
+    current_user_id: UUID = Depends(get_current_user_id),
+):
+    with get_connection() as conn:
+        with conn.cursor(row_factory=dict_row) as cursor:
+            _require_verified_user(cursor, current_user_id)
+            room = _get_accessible_room(
+                cursor,
+                room_id,
+                current_user_id,
+                allow_removed_read=True,
+            )
+
+            if (
+                room.get("member_removed_message_id") is not None
+                and request.last_read_message_id
+                > room.get("member_removed_message_id")
+            ):
+                raise ApiException(
+                    422,
+                    "CHAT_READ_CURSOR_INVALID",
+                    "Read cursor cannot pass the participant removal message",
+                )
+
+            if request.last_read_message_id > 0:
+                cursor.execute(
+                    """
+                    SELECT id
+                    FROM public.chat_messages
+                    WHERE room_id = %s
+                      AND id = %s
+                    """,
+                    (room_id, request.last_read_message_id),
+                )
+                if cursor.fetchone() is None:
+                    raise ApiException(
+                        422,
+                        "CHAT_READ_CURSOR_INVALID",
+                        "Read cursor must reference a message in this room",
+                    )
+            cursor.execute(
+                """
+                INSERT INTO public.chat_room_reads (
+                    room_id,
+                    user_id,
+                    last_read_message_id
+                )
+                VALUES (%s, %s, %s)
+                ON CONFLICT (room_id, user_id)
+                DO UPDATE SET
+                    last_read_message_id = GREATEST(
+                        public.chat_room_reads.last_read_message_id,
+                        EXCLUDED.last_read_message_id
+                    ),
+                    updated_at = NOW()
+                RETURNING last_read_message_id
+                """,
+                (room_id, current_user_id, request.last_read_message_id),
+            )
+            last_read_message_id = cursor.fetchone()["last_read_message_id"]
+
+    return {
+        "data": ChatRoomReadResponse(
+            room_id=room_id,
+            last_read_message_id=last_read_message_id,
+        )
     }
 
 
@@ -610,6 +775,7 @@ def get_post_chat(
                             FROM public.participations AS part
                             WHERE part.post_id = p.id
                               AND part.user_id = %s
+                              AND part.removed_at IS NULL
                         )
                     ) AS can_access
                 FROM public.posts AS p
@@ -691,6 +857,7 @@ def get_chat_rooms(current_user_id: UUID = Depends(get_current_user_id)):
                         FROM public.participations AS part
                         WHERE part.post_id = p.id
                           AND part.user_id = %s
+                          AND part.removed_at IS NULL
                     )
                 )
                 ON CONFLICT (post_id)
@@ -710,20 +877,44 @@ def get_chat_rooms(current_user_id: UUID = Depends(get_current_user_id)):
                     r.dm_user_b,
                     dm_a.room_number AS dm_room_a,
                     dm_b.room_number AS dm_room_b,
-                    r.created_at
+                    r.created_at,
+                    (
+                        r.room_type = 'GROUP'
+                        AND current_participation.removed_at IS NOT NULL
+                    ) AS is_removed,
+                    (
+                        SELECT COUNT(*)::INTEGER
+                        FROM public.chat_messages AS unread
+                        WHERE unread.room_id = r.id
+                          AND unread.id > COALESCE(room_read.last_read_message_id, 0)
+                          AND unread.deleted_at IS NULL
+                          AND unread.sender_id IS DISTINCT FROM %s
+                          AND (
+                              current_participation.removed_chat_message_id IS NULL
+                              OR unread.id <= current_participation.removed_chat_message_id
+                          )
+                    ) AS unread_count
                 FROM public.chat_rooms AS r
                 LEFT JOIN public.posts AS p ON p.id = r.post_id
                 LEFT JOIN public.users AS dm_a ON dm_a.id = r.dm_user_a
                 LEFT JOIN public.users AS dm_b ON dm_b.id = r.dm_user_b
+                LEFT JOIN public.chat_room_reads AS room_read
+                    ON room_read.room_id = r.id
+                   AND room_read.user_id = %s
+                LEFT JOIN public.participations AS current_participation
+                    ON current_participation.post_id = r.post_id
+                   AND current_participation.user_id = %s
                 WHERE (
                     r.room_type = 'GROUP'
                     AND (
                         p.author_id = %s
+                        OR current_participation.removed_at IS NOT NULL
                         OR EXISTS (
                             SELECT 1
                             FROM public.participations AS part
                             WHERE part.post_id = r.post_id
                               AND part.user_id = %s
+                              AND part.removed_at IS NULL
                         )
                     )
                 )
@@ -739,6 +930,9 @@ def get_chat_rooms(current_user_id: UUID = Depends(get_current_user_id)):
                 ORDER BY r.created_at DESC, r.id DESC
                 """,
                 (
+                    current_user_id,
+                    current_user_id,
+                    current_user_id,
                     current_user_id,
                     current_user_id,
                     current_user_id,

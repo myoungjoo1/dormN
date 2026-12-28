@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/core/api/api_exception.dart';
 import 'package:frontend/core/api/dormn_api.dart';
 import 'package:frontend/features/mypage/purchase_history_page.dart';
+import 'package:frontend/features/chat/chat_unread_controller.dart';
 import 'package:frontend/features/posts/post_list_page.dart';
 import 'package:frontend/models/participation_history.dart';
 import 'package:frontend/models/post.dart';
@@ -29,15 +30,17 @@ Post buildPost({String status = 'RECRUITING'}) => Post(
   participantCount: 3,
 );
 
-ParticipationHistory buildHistory(Post post) => ParticipationHistory(
-  post: post,
-  participationId: 15,
-  quantity: 2,
-  settlementId: null,
-  settlementAmount: null,
-  paymentStatus: null,
-  pickupCompletedAt: null,
-);
+ParticipationHistory buildHistory(Post post, {bool wasRemoved = false}) =>
+    ParticipationHistory(
+      post: post,
+      participationId: 15,
+      quantity: 2,
+      wasRemoved: wasRemoved,
+      settlementId: null,
+      settlementAmount: null,
+      paymentStatus: null,
+      pickupCompletedAt: null,
+    );
 
 class FakeHistoryApi extends DormNApi {
   FakeHistoryApi({this.participations = const []});
@@ -101,6 +104,7 @@ void main() {
   testWidgets('feed participation tab opens the participated history page', (
     tester,
   ) async {
+    addTearDown(ChatUnreadController.instance.dispose);
     final api = FakeHistoryApi();
     await tester.pumpWidget(
       MaterialApp(
@@ -121,6 +125,8 @@ void main() {
     expect(find.text('내가 참여한 내역'), findsOneWidget);
     // The feed reads once for card actions; the history page loads its own list.
     expect(api.participationHistoryCalls, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
+    ChatUnreadController.instance.dispose();
   });
 
   testWidgets('participation history shows an empty state', (tester) async {
@@ -185,5 +191,28 @@ void main() {
     expect(api.detailCalls, 1);
     expect(find.text('공동구매 상세'), findsOneWidget);
     expect(find.text(post.productName), findsOneWidget);
+  });
+
+  testWidgets('participation history keeps a removed entry visible', (
+    tester,
+  ) async {
+    final post = buildPost();
+    final api = FakeHistoryApi(
+      participations: [buildHistory(post, wasRemoved: true)],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PurchaseHistoryPage(
+          initialTab: PurchaseHistoryTab.participated,
+          api: api,
+          accessTokenProvider: () => 'test-token',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text(post.productName), findsOneWidget);
+    expect(find.text('모집자와 합의 후 참여 제외'), findsOneWidget);
+    expect(find.text('정산 대기'), findsNothing);
   });
 }

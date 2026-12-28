@@ -163,6 +163,7 @@ def get_post_settlement_account(
                             FROM public.participations AS own_participation
                             WHERE own_participation.post_id = post.id
                               AND own_participation.user_id = %s
+                          AND own_participation.removed_at IS NULL
                         ) AS is_participant
                     FROM public.posts AS post
                     WHERE post.id = %s
@@ -237,6 +238,7 @@ def get_my_settlement(
                 FROM settlements AS s
                 JOIN participations AS p ON p.id = s.participation_id
                 WHERE p.post_id = %s AND p.user_id = %s
+                  AND p.removed_at IS NULL
                 """,
                 (post_id, current_user_id),
             )
@@ -272,6 +274,7 @@ def mark_settlement_sent(
                 JOIN participations AS p ON p.id = s.participation_id
                 JOIN public.posts AS post ON post.id = p.post_id
                 WHERE s.id = %s AND p.user_id = %s
+                  AND p.removed_at IS NULL
                 FOR UPDATE OF s, post
                 """,
                 (settlement_id, current_user_id),
@@ -337,6 +340,7 @@ def confirm_settlement(
                 JOIN participations AS p ON p.id = s.participation_id
                 JOIN posts AS post ON post.id = p.post_id
                 WHERE s.id = %s AND post.author_id = %s
+                  AND p.removed_at IS NULL
                 FOR UPDATE OF s
                 """,
                 (settlement_id, current_user_id),
@@ -398,7 +402,9 @@ def get_host_settlements(
                     s.sent_at,
                     s.confirmed_at
                 FROM posts AS post
-                LEFT JOIN participations AS p ON p.post_id = post.id
+                LEFT JOIN participations AS p
+                    ON p.post_id = post.id
+                   AND p.removed_at IS NULL
                 LEFT JOIN users AS u ON u.id = p.user_id
                 LEFT JOIN settlements AS s ON s.participation_id = p.id
                 WHERE post.id = %s

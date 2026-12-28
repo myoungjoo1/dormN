@@ -5,6 +5,7 @@ class ParticipationHistory {
     required this.post,
     required this.participationId,
     required this.quantity,
+    this.wasRemoved = false,
     required this.settlementId,
     required this.settlementAmount,
     required this.paymentStatus,
@@ -14,6 +15,7 @@ class ParticipationHistory {
   final Post post;
   final int participationId;
   final int quantity;
+  final bool wasRemoved;
   final int? settlementId;
   final int? settlementAmount;
   final String? paymentStatus;
@@ -29,6 +31,7 @@ class ParticipationHistory {
       post: Post.fromJson(json),
       participationId: json['participation_id'] as int,
       quantity: json['quantity'] as int,
+      wasRemoved: json['was_removed'] as bool? ?? false,
       settlementId: json['settlement_id'] as int?,
       settlementAmount: json['settlement_amount'] as int?,
       paymentStatus: json['payment_status'] as String?,

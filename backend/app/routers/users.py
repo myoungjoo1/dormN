@@ -75,6 +75,7 @@ POST_HISTORY_SELECT = """
             SELECT SUM(all_participations.quantity)
             FROM public.participations AS all_participations
             WHERE all_participations.post_id = p.id
+              AND all_participations.removed_at IS NULL
         ), 0)::INTEGER AS joined_quantity,
         (
             p.total_quantity
@@ -83,15 +84,18 @@ POST_HISTORY_SELECT = """
                 SELECT SUM(all_participations.quantity)
                 FROM public.participations AS all_participations
                 WHERE all_participations.post_id = p.id
+                  AND all_participations.removed_at IS NULL
             ), 0)
         )::INTEGER AS remaining_quantity,
         (
             SELECT COUNT(*)::INTEGER
             FROM public.participations AS all_participations
             WHERE all_participations.post_id = p.id
+              AND all_participations.removed_at IS NULL
         ) AS participant_count
         ,mine.id AS participation_id
         ,mine.quantity
+        ,mine.removed_at IS NOT NULL AS was_removed
         ,settlement.id AS settlement_id
         ,settlement.amount AS settlement_amount
         ,settlement.payment_status
